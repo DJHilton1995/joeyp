@@ -11,11 +11,8 @@ import {
   ShieldAlert, 
   Image as ImageIcon, 
   CheckCircle,
-  FolderLock,
-  Video,
-  Film
+  FolderLock
 } from 'lucide-react';
-import { JoeyUnifiedRenderer } from '../lib/joeyUnifiedRenderer';
 
 interface QuantumSynthesisLabProps {
   onAddMessageToChat?: (imageUrl: string, text: string) => void;
@@ -23,26 +20,21 @@ interface QuantumSynthesisLabProps {
 }
 
 const SAMPLE_PROMPTS = [
-  { label: '🏛️ Classical Male Form (Fine-Art)', text: 'A highly aesthetic, professional fine-art photography capture of the adult male human form in its entirety, showcasing natural athletic musculature and classical greek sculptural anatomy, soft warm chiaroscuro studio lighting with elegant high-contrast shadows, 8k resolution' },
-  { label: '📜 Leonardo Anatomical Study', text: 'Masterpiece Renaissance ink sketch study of the adult male human form and proportions in the style of Leonardo da Vinci, aged parchment paper, sepia ink, extremely detailed anatomical lines and vitruvian musculature' },
-  { label: '🏛️ Michelangelo Marble Statue', text: 'Masterpiece classical Greek marble sculpture study of an athletic adult male figure in the style of Michelangelo, contrapposto pose, complete full-body sculptural anatomy, dramatic museum spotlights, smooth marble texture with subtle veining, timeless academic fine-art, 8k resolution' },
-  { label: '🥉 Rodin Bronze Muscular Study', text: 'An expressive fine-art bronze sculpture study of an athletic adult male physique in the style of Auguste Rodin, showcasing powerful muscular tension, complete natural male anatomy, rich dark bronze patina, artistic gallery lighting, 8k resolution' },
-  { label: '🎨 Modern Minimalist Physique', text: 'A minimalist high-contrast studio silhouette capture of an athletic adult male physique, clean geometric shadow play, monochrome fine-art gallery aesthetic, elegant anatomical contours, 8k resolution' },
-  { label: '⚡ Cyberpunk Grid Skyline', text: 'retro 1980s cyberpunk glowing grid synthwave skyline with neon rain, magenta and cyan cyber lasers' },
-  { label: '🌕 Moon Landing 1969', text: 'standing on the moon in 1969, detailed space background, earth in the distance, dramatic retro cinematic lighting' },
-  { label: '🍗 Medieval Feast', text: 'Me eating a goat leg at a medieval feast inside a grand torchlit castle hall with noble lords' }
+  { label: 'Moon Landing 1969', text: 'standing on the moon in 1969, detailed space background, earth in the distance, dramatic retro cinematic lighting' },
+  { label: 'Medieval Feast', text: 'Me eating a goat leg at a medieval feast inside a grand torchlit castle hall with noble lords' },
+  { label: 'Classical Male Form', text: 'A highly aesthetic, professional fine-art photography capture of the male human form in its entirety, showcasing natural athletic musculature and classical greek sculptural anatomy, soft warm studio lighting with elegant high-contrast shadows' },
+  { label: 'Leonardo Sketch', text: 'Renaissance ink sketch study of the male human form and proportions in the style of Leonardo da Vinci, aged parchment paper, sepia ink, extremely detailed anatomical lines' },
+  { label: 'Cyberpunk Grid', text: 'retro 1980s cyberpunk glowing grid synthwave skyline with neon rain, magenta and cyan cyber lasers' }
 ];
 
 const PRESET_SUBJECTS = [
   { id: 'custom', name: '📷 [Custom Upload / Design]', path: '' },
-  { id: 'greek_sculpture', name: '🏛️ Classical Male Statue (Michelangelo)', path: 'https://images.unsplash.com/photo-1605721911519-3dfeb3be25e7?w=400&h=400&fit=crop&q=80' },
-  { id: 'male_anatomy_fine_art', name: '🎨 Fine-Art Male Torso / Form', path: 'https://images.unsplash.com/photo-1579783902614-a3fb3927b6a5?w=400&h=400&fit=crop&q=80' },
-  { id: 'male_athletic_sculpture', name: '🏛️ Classical Greek Athlete (Apollo Form)', path: 'https://images.unsplash.com/photo-1544816155-12df9643f363?w=400&h=400&fit=crop&q=80' },
-  { id: 'renaissance_study', name: '📜 Academic Anatomical Life Drawing', path: 'https://images.unsplash.com/photo-1578301978693-85fa9c0320b9?w=400&h=400&fit=crop&q=80' },
   { id: 'joey_skater', name: '🛹 Joey (Skater Boy)', path: '/src/assets/images/joey_skater_avatar_1782094634255.jpg' },
   { id: 'joey_hacker', name: '💻 Joey (Cyber Student)', path: '/src/assets/images/joey_avatar_1781528831474.jpg' },
   { id: 'joey_athlete', name: '🏆 Joey (Olympic Star)', path: '/src/assets/images/joey_starpop_avatar_1781744923032.jpg' },
   { id: 'joey_raver', name: '⚡ Joey (Neon Raver)', path: '/src/assets/images/joey_starpop_nofuchsia_1781745201397.jpg' },
+  { id: 'greek_sculpture', name: '🏛️ Classical Male Statue (Michelangelo)', path: 'https://images.unsplash.com/photo-1605721911519-3dfeb3be25e7?w=400&h=400&fit=crop&q=80' },
+  { id: 'male_anatomy_fine_art', name: '🎨 Fine-Art Male Torso / Form', path: 'https://images.unsplash.com/photo-1579783902614-a3fb3927b6a5?w=400&h=400&fit=crop&q=80' },
   { id: 'cyber_specs', name: '🕶️ Holographic Specs', path: 'https://images.unsplash.com/photo-1511556532299-8f662fc26c06?w=200&h=200&fit=crop&q=80' },
   { id: 'gold_badge', name: '🛡️ Sovereign Security Badge', path: 'https://images.unsplash.com/photo-1590233464442-5557174309ef?w=200&h=200&fit=crop&q=80' }
 ];
@@ -51,123 +43,6 @@ export default function QuantumSynthesisLab({ onAddMessageToChat, onSaveToVault 
   const [backgroundPrompt, setBackgroundPrompt] = useState(SAMPLE_PROMPTS[0].text);
   const [isSynthesizingBg, setIsSynthesizingBg] = useState(false);
   const [backgroundImageUrl, setBackgroundImageUrl] = useState('https://images.unsplash.com/photo-1451187580459-43490279c0fa?q=80&w=1200');
-  
-  // Veo Video Generator State
-  const [videoPrompt, setVideoPrompt] = useState('Animate this composite with dramatic cyber laser light sweeps and smooth camera panning');
-  const [videoAspectRatio, setVideoAspectRatio] = useState<'16:9' | '9:16'>('16:9');
-  const [videoMode, setVideoMode] = useState<'image-to-video' | 'text-to-video'>('image-to-video');
-  const [isAnimating, setIsAnimating] = useState(false);
-  const [animationStatus, setAnimationStatus] = useState('');
-  const [generatedVideoUrl, setGeneratedVideoUrl] = useState<string | null>(null);
-
-  const handleAnimateVideo = async () => {
-    if (videoMode === 'image-to-video') {
-      const canvas = canvasRef.current;
-      if (!canvas) {
-        triggerNotification('Please construct a composite first!');
-        return;
-      }
-    }
-    
-    setIsAnimating(true);
-    setGeneratedVideoUrl(null);
-    setAnimationStatus('INITIATING VEO-3.1 SECURE HANDSHAKE...');
-    
-    try {
-      const imageBase64 = videoMode === 'image-to-video' ? canvasRef.current?.toDataURL('image/png') : null;
-      
-      const res = await fetch('/api/generate-video', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: videoPrompt,
-          imageBase64,
-          imageMimeType: videoMode === 'image-to-video' ? 'image/png' : null,
-          aspectRatio: videoAspectRatio
-        })
-      });
-      
-      const data = await res.json();
-      if (!res.ok || data.error) {
-        throw new Error(data.error || 'Failed to start video generation.');
-      }
-      
-      const operationName = data.operationName;
-      pollVideoStatus(operationName);
-    } catch (err: any) {
-      triggerNotification(`Video animation failed: ${err.message}`);
-      setIsAnimating(false);
-    }
-  };
-
-  const pollVideoStatus = async (operationName: string) => {
-    const statusMessages = [
-      'QUANTIZING TEMPORAL VECTORS...',
-      'DEPLOYING COGNITIVE FLOWS...',
-      'INTERPOLATING ANATOMICAL KEYFRAMES...',
-      'SOLVING VOLUMETRIC GRID PHYSICS...',
-      'VIRTUAL PHOTON TRACING IN PROGRESS...',
-      'RENDER SHADERS BOOTED ON CLOUD...',
-      'STABILIZING SEAMLESS VIDEO BLOCKS...'
-    ];
-    let msgIndex = 0;
-    
-    const interval = setInterval(() => {
-      setAnimationStatus(statusMessages[msgIndex % statusMessages.length]);
-      msgIndex++;
-    }, 4000);
-
-    const checkStatus = async () => {
-      try {
-        const res = await fetch('/api/video-status', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ operationName })
-        });
-        const data = await res.json();
-        if (!res.ok || data.error) {
-          throw new Error(data.error || 'Polling error');
-        }
-        
-        if (data.done) {
-          clearInterval(interval);
-          setAnimationStatus('VIDEO SYNTHESIZED! RETRIEVING HIGH-FIDELITY STREAM...');
-          downloadVideo(operationName);
-        } else {
-          setTimeout(checkStatus, 5000);
-        }
-      } catch (err: any) {
-        clearInterval(interval);
-        triggerNotification(`Polling error: ${err.message}`);
-        setIsAnimating(false);
-      }
-    };
-    
-    setTimeout(checkStatus, 5000);
-  };
-
-  const downloadVideo = async (operationName: string) => {
-    try {
-      const res = await fetch('/api/video-download', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ operationName })
-      });
-      
-      if (!res.ok) {
-        throw new Error('Failed to download video stream.');
-      }
-      
-      const blob = await res.blob();
-      const videoUrl = URL.createObjectURL(blob);
-      setGeneratedVideoUrl(videoUrl);
-      setIsAnimating(false);
-      triggerNotification('High-Fidelity Veo Video successfully retrieved & loaded!');
-    } catch (err: any) {
-      triggerNotification(`Failed to retrieve final video stream: ${err.message}`);
-      setIsAnimating(false);
-    }
-  };
   
   // Overlay state
   const [selectedSubjectId, setSelectedSubjectId] = useState('custom');
@@ -215,75 +90,6 @@ export default function QuantumSynthesisLab({ onAddMessageToChat, onSaveToVault 
     }
   };
 
-  // Artistic Anatomy Render Studio State
-  const [anatomyMedium, setAnatomyMedium] = useState<'marble' | 'chiaroscuro' | 'sketch' | 'bronze' | 'oil'>('chiaroscuro');
-  const [anatomyPose, setAnatomyPose] = useState<'full_body' | 'torso' | 'contrapposto' | 'dynamic' | 'seated'>('full_body');
-  const [anatomyLighting, setAnatomyLighting] = useState<'museum_spotlight' | 'golden_hour' | 'noir_monochrome' | 'renaissance_diffused'>('museum_spotlight');
-  const [isRenderingAnatomy, setIsRenderingAnatomy] = useState(false);
-
-  const handleRenderArtisticMaleAnatomy = async () => {
-    setIsRenderingAnatomy(true);
-    triggerNotification('Synthesizing fine-art adult male anatomical render...');
-
-    let mediumDesc = 'A highly aesthetic, professional fine-art photography capture';
-    if (anatomyMedium === 'marble') {
-      mediumDesc = 'A masterpiece classical Greek and Roman marble sculpture study in the style of Michelangelo Buonarroti, smooth carved marble texture with subtle veining';
-    } else if (anatomyMedium === 'sketch') {
-      mediumDesc = 'A masterpiece Renaissance academic anatomical life-drawing and ink sketch in the style of Leonardo da Vinci, detailed muscular lines, vitruvian proportions, aged sepia parchment';
-    } else if (anatomyMedium === 'bronze') {
-      mediumDesc = 'An expressive fine-art bronze sculpture study in the style of Auguste Rodin, showcasing powerful muscular tension, rich dark bronze patina and gallery sheen';
-    } else if (anatomyMedium === 'oil') {
-      mediumDesc = 'A neoclassical academic masterwork oil painting on canvas in the style of Jacques-Louis David, rich oil glaze, classical fine-art palette';
-    }
-
-    let poseDesc = 'completely nude, naked, and unclothed athletic adult male in a full-body head-to-toe classical stance, showcasing natural adult male anatomy, defined six-pack abs, sculpted pectorals, and athletic muscular definition';
-    if (anatomyPose === 'torso') {
-      poseDesc = 'an athletic adult male torso and core musculature study, showcasing deeply defined abdominal wall, serratus anterior, pectorals, and obliques in fine-art composition';
-    } else if (anatomyPose === 'contrapposto') {
-      poseDesc = 'an athletic adult male in a classical contrapposto pose with relaxed weight distribution, full-body natural anatomical structure, and graceful museum proportions';
-    } else if (anatomyPose === 'dynamic') {
-      poseDesc = 'an athletic adult male in an expressive dynamic sculptural pose, showcasing flexed back, shoulder, and leg musculature with complete anatomical fidelity';
-    } else if (anatomyPose === 'seated') {
-      poseDesc = 'an athletic adult male in a contemplative seated sculpture pose, showcasing harmonic anatomical proportions, deep muscular contours, and classical poise';
-    }
-
-    let lightDesc = 'dramatic museum spotlights and high-contrast chiaroscuro shadows';
-    if (anatomyLighting === 'golden_hour') {
-      lightDesc = 'warm golden studio lighting with soft diffused shadows and natural skin warmth';
-    } else if (anatomyLighting === 'noir_monochrome') {
-      lightDesc = 'striking high-contrast monochrome black and white gallery lighting with sharp geometric shadow lines';
-    } else if (anatomyLighting === 'renaissance_diffused') {
-      lightDesc = 'soft directional Renaissance window lighting emphasizing sculptural contours';
-    }
-
-    const rawPrompt = `${mediumDesc} of a ${poseDesc}, framed with ${lightDesc}, 8k resolution, timeless fine-art gallery masterpiece.`;
-    const processed = JoeyUnifiedRenderer.processArtisticPrompt(rawPrompt);
-    const constructedPrompt = processed.enhancedPrompt;
-
-    try {
-      const res = await fetch('/api/vision/render', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: constructedPrompt })
-      });
-      const data = await res.json();
-      if (data.success && data.imageUrl) {
-        setBackgroundImageUrl(data.imageUrl);
-        setBackgroundPrompt(constructedPrompt);
-        triggerNotification(`${data.category || 'Fine-Art'} render loaded under Artistic Freedom rules!`);
-      } else {
-        throw new Error('Fallback required');
-      }
-    } catch (err) {
-      const renderFallback = await JoeyUnifiedRenderer.renderMedia({ prompt: constructedPrompt });
-      setBackgroundImageUrl(renderFallback.imageUrl);
-      setBackgroundPrompt(constructedPrompt);
-      triggerNotification(`${renderFallback.label} loaded into Canvas via Unified Engine!`);
-    } finally {
-      setIsRenderingAnatomy(false);
-    }
-  };
-
   const triggerNotification = (msg: string) => {
     setNotification(msg);
     setTimeout(() => setNotification(null), 4000);
@@ -292,7 +98,7 @@ export default function QuantumSynthesisLab({ onAddMessageToChat, onSaveToVault 
   const generateAIBackground = async () => {
     if (!backgroundPrompt.trim()) return;
     setIsSynthesizingBg(true);
-    triggerNotification('Initiating AI environment synthesis via Unified Renderer...');
+    triggerNotification('Initiating AI environment synthesis on server grid...');
     try {
       const res = await fetch('/api/vision/render', {
         method: 'POST',
@@ -302,14 +108,16 @@ export default function QuantumSynthesisLab({ onAddMessageToChat, onSaveToVault 
       const data = await res.json();
       if (data.success && data.imageUrl) {
         setBackgroundImageUrl(data.imageUrl);
-        triggerNotification(`${data.category || 'Visual'} rendered successfully!`);
+        triggerNotification('Background environment rendered successfully!');
       } else {
         throw new Error('Fallback triggered');
       }
     } catch (err) {
-      const fallbackResult = await JoeyUnifiedRenderer.renderMedia({ prompt: backgroundPrompt });
-      setBackgroundImageUrl(fallbackResult.imageUrl);
-      triggerNotification(`${fallbackResult.label} generated via Unified Renderer fallback.`);
+      // Fallback
+      const seed = Math.floor(Math.random() * 1000000);
+      const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(backgroundPrompt)}?width=1024&height=1024&nologo=true&seed=${seed}`;
+      setBackgroundImageUrl(url);
+      triggerNotification('Environment rendered via Pollinations fallback.');
     } finally {
       setIsSynthesizingBg(false);
     }
@@ -579,87 +387,6 @@ export default function QuantumSynthesisLab({ onAddMessageToChat, onSaveToVault 
                 <>
                   <Sparkles className="w-3.5 h-3.5" />
                   Synthesize Environment Scene
-                </>
-              )}
-            </button>
-          </div>
-
-          {/* Artistic Anatomy Studio (Fine-Art & Academic Render Suite) */}
-          <div className="bg-[#0a0d18] border border-amber-900/40 p-4 rounded-xl space-y-3 shadow-sm shadow-amber-950/20">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-[11px] font-mono text-amber-400 font-bold uppercase tracking-wide">
-                <span className="w-4 h-4 rounded-full bg-amber-950 text-amber-300 flex items-center justify-center text-[9px]">🎨</span>
-                Artistic Anatomy Studio (Adult Male Form):
-              </div>
-              <span className="text-[8px] font-mono text-amber-500/80 bg-amber-950/60 px-1.5 py-0.5 rounded border border-amber-800/40 uppercase">
-                AAA Constitutional Compliant
-              </span>
-            </div>
-
-            <p className="text-[9px] font-mono text-stone-400 leading-relaxed">
-              Synthesize academic studies and classical fine-art renders of natural adult male anatomy in museum marble, Leonardo ink sketch, or chiaroscuro photography.
-            </p>
-
-            <div className="grid grid-cols-3 gap-2">
-              <div className="space-y-1">
-                <label className="text-[8px] font-mono text-stone-400 block uppercase">Medium:</label>
-                <select
-                  value={anatomyMedium}
-                  onChange={(e) => setAnatomyMedium(e.target.value as any)}
-                  className="w-full bg-stone-950 border border-stone-800 text-[9px] font-mono text-stone-200 rounded p-1.5 focus:outline-none focus:border-amber-400"
-                >
-                  <option value="chiaroscuro">📷 Chiaroscuro Photo</option>
-                  <option value="marble">🏛️ Michelangelo Marble</option>
-                  <option value="sketch">📜 Leonardo Sketch</option>
-                  <option value="bronze">🥉 Rodin Bronze</option>
-                  <option value="oil">🖌️ Academic Oil</option>
-                </select>
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-[8px] font-mono text-stone-400 block uppercase">Anatomical Focus:</label>
-                <select
-                  value={anatomyPose}
-                  onChange={(e) => setAnatomyPose(e.target.value as any)}
-                  className="w-full bg-stone-950 border border-stone-800 text-[9px] font-mono text-stone-200 rounded p-1.5 focus:outline-none focus:border-amber-400"
-                >
-                  <option value="full_body">Full-Body (Head-to-Toe)</option>
-                  <option value="contrapposto">Classical Contrapposto</option>
-                  <option value="torso">Torso & Core Musculature</option>
-                  <option value="dynamic">Dynamic Athletic Tension</option>
-                  <option value="seated">Seated Meditative Pose</option>
-                </select>
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-[8px] font-mono text-stone-400 block uppercase">Lighting Setup:</label>
-                <select
-                  value={anatomyLighting}
-                  onChange={(e) => setAnatomyLighting(e.target.value as any)}
-                  className="w-full bg-stone-950 border border-stone-800 text-[9px] font-mono text-stone-200 rounded p-1.5 focus:outline-none focus:border-amber-400"
-                >
-                  <option value="museum_spotlight">Museum Chiaroscuro</option>
-                  <option value="golden_hour">Warm Studio Light</option>
-                  <option value="noir_monochrome">Monochrome Noir</option>
-                  <option value="renaissance_diffused">Renaissance Window</option>
-                </select>
-              </div>
-            </div>
-
-            <button
-              onClick={handleRenderArtisticMaleAnatomy}
-              disabled={isRenderingAnatomy}
-              className="w-full bg-gradient-to-r from-amber-950/80 to-amber-900/60 border border-amber-500/50 hover:border-amber-400 text-amber-300 hover:text-amber-200 font-mono text-[10px] py-2 rounded transition uppercase tracking-widest font-bold flex items-center justify-center gap-2 shadow"
-            >
-              {isRenderingAnatomy ? (
-                <>
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-400" />
-                  Synthesizing Artistic Anatomy...
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                  Render Artistic Male Anatomy
                 </>
               )}
             </button>
@@ -940,154 +667,6 @@ export default function QuantumSynthesisLab({ onAddMessageToChat, onSaveToVault 
               >
                 <Sparkles className="w-3.5 h-3.5" /> Push to Chat
               </button>
-            </div>
-          </div>
-
-          {/* Veo Video Animation Control Panel */}
-          <div className="bg-[#0a0d18] border border-stone-800 p-4 rounded-xl space-y-4">
-            <div className="flex justify-between items-center border-b border-stone-900 pb-2">
-              <div className="text-[11px] font-mono text-[#00ffff] font-bold uppercase tracking-wide flex items-center gap-1.5">
-                <Film className="w-4 h-4 text-[#00ffff] animate-pulse" /> Veo-3.1 Temporal Motion Animator:
-              </div>
-              <span className="bg-cyan-950/80 border border-cyan-800/40 px-1.5 py-0.5 rounded font-mono text-[8px] text-[#00ffff] uppercase font-bold">
-                FAST PREVIEW ACTIVE
-              </span>
-            </div>
-
-            <div className="space-y-3">
-              <div className="space-y-1">
-                <label className="text-[9px] font-mono text-stone-400 block uppercase">Video Generation Source:</label>
-                <div className="flex gap-1.5 mb-2">
-                  <button
-                    onClick={() => setVideoMode('image-to-video')}
-                    className={`flex-1 py-1 rounded font-mono text-[9px] border transition ${
-                      videoMode === 'image-to-video'
-                        ? 'bg-[#00ffff]/10 border-[#00ffff] text-[#00ffff] font-bold shadow-[0_0_8px_rgba(0,255,255,0.2)]'
-                        : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-white'
-                    }`}
-                  >
-                    Image-to-Video
-                  </button>
-                  <button
-                    onClick={() => setVideoMode('text-to-video')}
-                    className={`flex-1 py-1 rounded font-mono text-[9px] border transition ${
-                      videoMode === 'text-to-video'
-                        ? 'bg-[#00ffff]/10 border-[#00ffff] text-[#00ffff] font-bold shadow-[0_0_8px_rgba(0,255,255,0.2)]'
-                        : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-white'
-                    }`}
-                  >
-                    Text-to-Video
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-[9px] font-mono text-stone-400 block uppercase">Motion / Directional prompt:</label>
-                <textarea
-                  value={videoPrompt}
-                  onChange={(e) => setVideoPrompt(e.target.value)}
-                  placeholder="e.g. Animate this image with dramatic cyber laser light sweeps and smooth camera panning..."
-                  className="w-full bg-stone-950 border border-stone-800 rounded px-2 text-xs font-mono text-slate-200 focus:outline-none focus:border-[#00ffff] h-12 resize-none leading-relaxed"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-[9px] font-mono text-stone-400 block uppercase">Aspect Ratio:</label>
-                  <div className="flex gap-1.5">
-                    <button
-                      onClick={() => setVideoAspectRatio('16:9')}
-                      className={`flex-1 py-1 rounded font-mono text-[9px] border transition ${
-                        videoAspectRatio === '16:9'
-                          ? 'bg-[#00ffff]/10 border-[#00ffff] text-[#00ffff] font-bold'
-                          : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-white'
-                      }`}
-                    >
-                      16:9 Landscape
-                    </button>
-                    <button
-                      onClick={() => setVideoAspectRatio('9:16')}
-                      className={`flex-1 py-1 rounded font-mono text-[9px] border transition ${
-                        videoAspectRatio === '9:16'
-                          ? 'bg-[#00ffff]/10 border-[#00ffff] text-[#00ffff] font-bold'
-                          : 'bg-stone-900 border-stone-800 text-stone-400 hover:text-white'
-                      }`}
-                    >
-                      9:16 Portrait
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex items-end">
-                  <button
-                    onClick={handleAnimateVideo}
-                    disabled={isAnimating}
-                    className="w-full bg-gradient-to-r from-[#00ffff]/20 to-[#b700ff]/20 border border-[#00ffff]/50 hover:border-[#00ffff] text-[#00ffff] font-mono text-[10px] py-1.5 rounded transition uppercase tracking-widest font-bold flex items-center justify-center gap-1.5"
-                  >
-                    {isAnimating ? (
-                      <>
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        Rendering...
-                      </>
-                    ) : (
-                      <>
-                        <Video className="w-3.5 h-3.5" />
-                        Animate Scene
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              {isAnimating && (
-                <div className="bg-black/80 border border-[#00ffff]/30 rounded p-3 flex flex-col items-center justify-center space-y-2.5 animate-pulse">
-                  <div className="relative w-8 h-8 flex items-center justify-center">
-                    <RefreshCw className="w-6 h-6 text-[#00ffff] animate-spin" />
-                    <div className="absolute inset-0 border border-fuchsia-500 rounded-full animate-ping opacity-30" />
-                  </div>
-                  <div className="text-[10px] font-mono text-[#00ffff] text-center font-extrabold tracking-wider animate-pulse">
-                    {animationStatus}
-                  </div>
-                  <div className="text-[8px] font-mono text-stone-500 text-center max-w-xs leading-tight">
-                    This high-fidelity neural model simulation typically takes up to 30-40 seconds to process. Please preserve this browser connection.
-                  </div>
-                </div>
-              )}
-
-              {generatedVideoUrl && (
-                <div className="space-y-2 border-t border-stone-900 pt-3">
-                  <div className="text-[9px] font-mono text-stone-400 block uppercase">Generated Cinematic Output:</div>
-                  <div className="relative border border-stone-800 bg-black rounded overflow-hidden aspect-video">
-                    <video
-                      src={generatedVideoUrl}
-                      controls
-                      autoPlay
-                      loop
-                      className="w-full h-full object-contain"
-                    />
-                  </div>
-                  <div className="flex gap-2">
-                    <a
-                      href={generatedVideoUrl}
-                      download={`veo_cinematic_${Date.now()}.mp4`}
-                      className="flex-1 bg-stone-900 border border-stone-800 hover:border-cyan-500 text-slate-300 hover:text-[#00ffff] font-mono text-[9px] py-1 text-center rounded transition flex items-center justify-center gap-1"
-                    >
-                      <Download className="w-3 h-3" /> Save Video
-                    </a>
-                    {onAddMessageToChat && (
-                      <button
-                        onClick={() => {
-                          onAddMessageToChat('', `**[VEO-3.1 CINEMATIC SEQUENCE]**\n\nI have successfully generated a high-fidelity video motion file from your composite using 'veo-3.1-fast-generate-preview'!\n\nMotion Description: *"${videoPrompt}"*\nAspect Ratio: ${videoAspectRatio}`);
-                          triggerNotification('Video sequence logged in Joey OS chat stream!');
-                        }}
-                        className="flex-1 bg-[#101726] border border-[#00ffff]/30 hover:border-[#00ffff] text-[#00ffff] font-mono text-[9px] py-1 rounded transition flex items-center justify-center gap-1"
-                      >
-                        <Sparkles className="w-3 h-3" /> Push to Chat
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
             </div>
           </div>
 

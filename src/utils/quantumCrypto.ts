@@ -362,30 +362,3 @@ export class QuantumSuperpositionAuthenticator {
     };
   }
 }
-
-/**
- * Reinitializes origin-backed hardware cryptographic keys and returns fresh authentication structures.
- */
-export function reinitializeOriginBackedKeys(userId: string = 'joey_system_core') {
-  const tokenGenerator = new HardwareBackedAccessToken();
-  const keyDerivator = new HardwareBackedKeyDerivation(tokenGenerator.getAikHandle());
-  const authenticator = new QuantumSuperpositionAuthenticator(keyDerivator);
-  const token = tokenGenerator.generateAccessToken(userId);
-  const derivedKeyData = keyDerivator.deriveMessageEncryptionKey(token);
-  const signatureKeyData = keyDerivator.deriveSignatureKey(token);
-
-  console.log('[ORIGIN-BACKED KEYS] Successfully re-initialized hardware keys and TPM attestation state:', {
-    aikHandle: tokenGenerator.getAikHandle(),
-    hardwareFingerprint: token.hardware_fingerprint.substring(0, 16) + '...',
-    derivedKeyFingerprint: derivedKeyData.key_fingerprint.substring(0, 16) + '...'
-  });
-
-  return {
-    tokenGenerator,
-    keyDerivator,
-    authenticator,
-    token,
-    derivedKeyData,
-    signatureKeyData
-  };
-}

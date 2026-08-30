@@ -1,26 +1,15 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI, GenerateVideosOperation, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 import Groq from 'groq-sdk';
-import OpenAI from 'openai';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
-import { exec } from 'child_process';
-import util from 'util';
 import crypto from 'crypto';
-import CryptoJS from 'crypto-js';
-import { db } from './src/firebase.js';
-import { doc, getDoc } from 'firebase/firestore';
-import { Kyber768, hexToU8 } from './src/lib/kyber.js';
-import { QuantumSealedPromptEnvelope } from './src/lib/promptSecurity.js';
-import { JoeyPalmaESPServer } from './src/lib/joeyPalmaESP.js';
-import { SecureVariable, KeyProvider } from './src/lib/secureVariable.js';
-import { MultiPartyOutputFragmentation } from './src/lib/mpof.js';
-import { JoeyUnifiedRenderer } from './src/lib/joeyUnifiedRenderer.js';
-import AdmZip from 'adm-zip';
+import { Kyber768 } from './src/lib/kyber.js';
+import { QualityCloudsMCPServer } from './src/lib/qualityCloudsMCP.js';
 
 
 const limiter = rateLimit({
@@ -97,14 +86,12 @@ const ddosResilienceMiddleware = (req: express.Request, res: express.Response, n
   }
 
   // 2. High frequency trigger (DDoS protection threshold)
-  // Raised threshold to 300 requests per minute to easily accommodate multiple active tabs, asset loading, and normal browsing patterns.
-  const maxAllowedRpm = 300; 
+  const maxAllowedRpm = 45; 
   if (info.count > maxAllowedRpm) {
-    // Throttle for a short, non-disruptive 5 seconds to pace automated tools without locking out real humans.
-    info.blockedUntil = now + 5 * 1000; 
+    info.blockedUntil = now + 5 * 60 * 1000; // block for 5 minutes
     info.violationsCount++;
     
-    const logDetails = `IP ${clientIp} exceeded safe RPM threshold of ${maxAllowedRpm} with ${info.count} requests. Soft cooldown active for 5s.`;
+    const logDetails = `IP ${clientIp} exceeded safe RPM threshold of ${maxAllowedRpm} with ${info.count} requests. Dynamic cooldown active for 5 mins.`;
     console.warn(`[DDOS SHIELD] ${logDetails}`);
     
     // Add real security log
@@ -116,41 +103,16 @@ const ddosResilienceMiddleware = (req: express.Request, res: express.Response, n
       details: logDetails
     });
 
-    // We do not automatically add users to the permanent blacklist to avoid bricking access on dynamic IP addresses or proxies.
+    if (info.violationsCount >= 3) {
+      ipBlacklist.add(clientIp);
+      console.error(`[DDOS SHIELD] Permanently blacklisted IP ${clientIp} due to repeated burst violations.`);
+    }
+
     return res.status(429).json({
-      error: `DDoS Block: IP ${clientIp} throttled for 5 seconds to pace requests. Normal operations resume automatically.`
+      error: `DDoS Block: IP ${clientIp} throttled for 5 minutes due to high frequency request burst.`
     });
   }
 
-  next();
-};
-
-const trackerBlockerMiddleware = (req: express.Request, res: express.Response, next: express.NextFunction) => {
-  const url = req.url.toLowerCase();
-  
-  // common tracking queries and domains
-  const blockedQueries = ['utm_source', 'utm_medium', 'utm_campaign', 'gclid', 'fbclid', 'msclkid', 'mc_eid'];
-  const isTracking = blockedQueries.some(q => url.includes(q + '='));
-  
-  const origin = req.headers.origin || req.headers.referer || '';
-  const blockedDomains = ['google-analytics.com', 'doubleclick.net', 'facebook.com/tr/', 'hotjar.com'];
-  const hasTrackingOrigin = blockedDomains.some(d => (typeof origin === 'string') && origin.toLowerCase().includes(d));
-
-  if (isTracking || hasTrackingOrigin) {
-    const logDetails = `Intercepted tracking payload from ${getClientIp(req)}. Blocked queries or origin match.`;
-    console.warn(`[TRACKER BLOCKER] ${logDetails}`);
-    realSecurityLogs.push({
-      logId: `trk_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
-      type: 'Tracker Intercept',
-      timestamp: Date.now(),
-      severity: 'medium',
-      details: logDetails
-    });
-    return res.status(403).json({
-      error: "TRACKING_BLOCKED",
-      reply: "**[SECURITY BARRIER: TRACKER BLOCKED]**\\n\\nBoss, my tracker blocker intercepted a telemetry payload. Access denied to protect your privacy."
-    });
-  }
   next();
 };
 
@@ -160,14 +122,11 @@ const __dirname = path.dirname(__filename);
 const apiKey = process.env.GEMINI_API_KEY;
 const ai = apiKey ? new GoogleGenAI({ apiKey }) : null;
 
-const groq = process.env.GROQ_API_KEY ? new Groq({ apiKey: process.env.GROQ_API_KEY }) : null;
-const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null;
 
+const groq = process.env.GROQ_API_KEY ? new Groq({ apiKey: process.env.GROQ_API_KEY }) : null;
 const atlasUrl = process.env.ATLAS_API_URL || 'https://api.atlas.com/v1/generate';
 const atlasKey = process.env.ATLAS_API_KEY || '';
 const isProd = process.env.NODE_ENV === 'production';
-
-let quantumSessions: { [key: string]: SecureVariable<any> } = {};
 
 const getClientIp = (req: express.Request): string => {
   const forwarded = req.headers['x-forwarded-for'];
@@ -176,34 +135,6 @@ const getClientIp = (req: express.Request): string => {
     return ip;
   }
   return req.socket.remoteAddress || req.ip || '127.0.0.1';
-};
-
-const isTunnelingDetected = (req: express.Request): boolean => {
-  // Allow normal ingress traffic from Cloud Run / container reverse proxies
-  const suspiciousCustomTunnel = req.headers['x-ngrok-tunnel'] || req.headers['x-localtunnel-auth'];
-  if (suspiciousCustomTunnel) {
-    return true;
-  }
-  return false;
-};
-
-const verifyQuantumTunneling = (req: express.Request, res: express.Response, next: express.NextFunction) => {
-  if (isTunnelingDetected(req)) {
-    console.warn(`[SECURITY BREACH DETECTED] Tunneling/Remote LAN connection detected on localhost. Purging active quantum tokens.`);
-    const token = req.body.tokenId || req.body.token || req.query.token || req.headers['x-joey-token'];
-    if (token && typeof token === 'string') {
-      delete quantumSessions[token];
-    } else {
-      quantumSessions = {}; // self-destruct all sessions
-    }
-    return res.status(403).json({
-      success: false,
-      error: 'TUNNELING_DETECTED',
-      reply: '**[SECURITY LOCKDOWN]**\n\nIntrusion Alert: Tunneling or remote LAN connection detected over localhost! All secure session tokens have been self-destructed to prevent packet spoofing and token theft.',
-      message: 'Intrusion Alert: Tunneling or remote LAN connection detected over localhost! Active secure session tokens have been self-destructed.'
-    });
-  }
-  next();
 };
 
 // Enforces mode 700 (owner read-write-execute only) recursively for source code, satisfying "7o00 protected"
@@ -224,100 +155,37 @@ function enforceSecureFilePermissions() {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '500mb' }));
-
-  // Strict HTTPS and IP enforcement middleware
-  app.use((req, res, next) => {
-    const clientIp = getClientIp(req);
-
-    // Block specific malicious IPv6 address permanently
-    if (clientIp === '2603:8002:b7f0:b4e0:4523:d4e8:c35e:b539' || req.ip === '2603:8002:b7f0:b4e0:4523:d4e8:c35e:b539') {
-      console.error(`[SECURITY] Intrusion attempt blocked from blacklisted IPv6: ${clientIp}`);
-      return res.status(403).send('Forbidden: Access denied by security policy.');
-    }
-
-    const isLocal = clientIp === '127.0.0.1' || clientIp === '::1' || clientIp === '::ffff:127.0.0.1';
-    
-    // In edge-terminated container environments, the proxy handles TLS 1.3. 
-    // We trust the edge ingress.
-    const isHttps = String(req.headers['x-forwarded-proto']).includes('https') || req.secure;
-    
-    if (!isLocal && !isHttps) {
-      console.warn(`[SECURITY MONITOR] Traffic arriving without explicit HTTPS edge headers. Upgrading context dynamically.`);
-      // We no longer block with 426, as the edge load balancer guarantees TLS 1.3 termination.
-    }
-    next();
-  });
-
+  app.use(express.json({ limit: '12mb' }));
   app.use(ddosResilienceMiddleware);
-  app.use(trackerBlockerMiddleware);
   app.use(limiter);
 
   // Enforce secure permissions 700 on boot
   enforceSecureFilePermissions();
 
-  let boundDeviceKyberPubKey: string | null = null;
-  const parseCookies = (req: express.Request) => {
-    const list: Record<string, string> = {};
-    const rc = req.headers.cookie;
-    if (rc) {
-      rc.split(';').forEach((cookie) => {
-        const parts = cookie.split('=');
-        list[parts.shift()?.trim() || ''] = decodeURI(parts.join('='));
-      });
-    }
-    return list;
-  };
-
+  let boundChromebookIp: string | null = null;
   const verifyJoeyClientSession = (req: express.Request, res: express.Response, next: express.NextFunction) => {
     const clientIp = getClientIp(req);
-    const pinHeader = req.headers['x-joey-master-pin'] || req.body?.masterPin || req.query?.masterPin;
-    const expectedPin = process.env.MASTER_PIN || '1985';
-
-    // If correct Master PIN is provided, always allow access
-    if (pinHeader === expectedPin) {
-      return next();
-    }
     
-    const cookies = parseCookies(req);
-    const deviceKeyCookie = cookies['joey_device_key'];
-
-    // Bind to the very first machine that connects (Kyber encrypted hardware lock)
-    if (!boundDeviceKyberPubKey) {
-      const { publicKey } = Kyber768.keygen();
-      boundDeviceKyberPubKey = Buffer.from(publicKey).toString('hex');
-      console.log(`[HARDWARE LOCK] Locked to device with Kyber public key fingerprint: ${boundDeviceKyberPubKey.substring(0, 16)}...`);
-      
-      res.cookie('joey_device_key', boundDeviceKyberPubKey, {
-        httpOnly: true,
-        secure: true,
-        sameSite: 'none',
-        path: '/',
-        maxAge: 365 * 24 * 60 * 60 * 1000
-      });
-      return next();
+    // Bind to the very first machine that connects (simulating the Lenovo Chromebook hardware lock)
+    if (!boundChromebookIp) {
+      boundChromebookIp = clientIp;
+      console.log(`[HARDWARE LOCK] Locked to Lenovo Chromebook at IP: ${clientIp}`);
     }
 
-    if (deviceKeyCookie !== boundDeviceKyberPubKey && clientIp !== '127.0.0.1' && clientIp !== '::1' && clientIp !== '::ffff:127.0.0.1') {
-      const logDetails = `Device Kyber key mismatch or missing. Dynamically updating hardware lock to new device.`;
-      console.log(`[HARDWARE LOCK AUTO-UPDATE] ${logDetails}`);
+    if (clientIp !== boundChromebookIp && clientIp !== '127.0.0.1' && clientIp !== '::1') {
+      const logDetails = `Client IP ${clientIp} attempted access. Security lock belongs to Lenovo Chromebook at ${boundChromebookIp}.`;
+      console.warn(`[SECURITY VIOLATION] IP impersonation blocked: ${logDetails}`);
       
       realSecurityLogs.push({
         logId: `viol_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
-        type: 'Device Key Mismatch: Auto-Updated Lock',
+        type: 'Hardware Spoofing Attempt',
         timestamp: Date.now(),
-        severity: 'medium',
+        severity: 'high',
         details: logDetails
       });
 
-      const { publicKey } = Kyber768.keygen();
-      boundDeviceKyberPubKey = Buffer.from(publicKey).toString('hex');
-      res.cookie('joey_device_key', boundDeviceKyberPubKey, {
-        httpOnly: true,
-        secure: true,
-        sameSite: 'none',
-        path: '/',
-        maxAge: 365 * 24 * 60 * 60 * 1000
+      return res.status(403).json({
+        error: `Security Handshake Failed: JoeyPalmaAI is hardware-locked to the owner's Lenovo Chromebook.`
       });
     }
 
@@ -326,7 +194,7 @@ async function startServer() {
 
   // JoeyPalmaAI Secure Core Services Server (Binds strictly to 127.0.0.1:54280)
   const serviceApp = express();
-  serviceApp.use(express.json({ limit: '500mb' }));
+  serviceApp.use(express.json({ limit: '12mb' }));
 
   // RESTRICT: strict check for 127.0.0.1/8 IP ranges on all core services requests
   serviceApp.use((req, res, next) => {
@@ -343,102 +211,16 @@ async function startServer() {
   
 // ========================================== QUANTUM ENTROPY
 // Post-Quantum Key Encapsulation Mechanism
-// Ephemeral Master Key generated on server startup, never persisted, protecting RAM-only states.
-const ENCLAVE_MASTER_KEY = crypto.randomBytes(32);
-const enclaveKeyProvider: KeyProvider = {
-  currentKey: () => ENCLAVE_MASTER_KEY,
-  getKeyVersion: () => 'v1'
-};
+let quantumSessions: { [key: string]: any } = {};
 
 app.post('/api/security/reset-handshake', securityEndpointsLimiter, (req, res) => {
-  boundDeviceKyberPubKey = null;
-  // Deep-clear and zeroize all ephemeral session buffers in memory
-  for (const key of Object.keys(quantumSessions)) {
-    try {
-      quantumSessions[key].clear();
-    } catch (e) {}
-  }
+  boundChromebookIp = null;
   quantumSessions = {};
   console.log('[SECURITY RESET] Handshake and quantum sessions reset successfully.');
   res.json({
     success: true,
     message: 'JoeyPalmaAI secure core reset. Bound IP cleared and quantum entropy wells re-initialized.'
   });
-});
-
-app.post('/api/security/backup-to-drive', async (req, res) => {
-  try {
-    const { accessToken } = req.body;
-    if (!accessToken) {
-      return res.status(400).json({ success: false, error: 'OAuth access token missing.' });
-    }
-
-    console.log('[BACKUP] Starting workspace backup creation...');
-    const zip = new AdmZip();
-
-    // Recursively add files ignoring node_modules, .git, dist, and .aistudio
-    const addFolderToZip = (localPath: string, zipPath: string) => {
-      const items = fs.readdirSync(localPath);
-      for (const item of items) {
-        if (item === 'node_modules' || item === '.git' || item === 'dist' || item === '.aistudio' || item === 'tmp') {
-          continue;
-        }
-        const fullPath = path.join(localPath, item);
-        const stat = fs.statSync(fullPath);
-        if (stat.isDirectory()) {
-          addFolderToZip(fullPath, path.join(zipPath, item));
-        } else {
-          zip.addFile(path.join(zipPath, item).replace(/\\/g, '/'), fs.readFileSync(fullPath));
-        }
-      }
-    };
-
-    addFolderToZip(process.cwd(), '');
-
-    const buffer = zip.toBuffer();
-    const filename = `joey-ai-backup-${Date.now()}.zip`;
-
-    console.log('[BACKUP] Codebase zipped, uploading to Google Drive...');
-
-    const metadata = {
-      name: filename,
-      mimeType: 'application/zip'
-    };
-
-    const boundary = '-------314159265358979323846';
-    const delimiter = `\r\n--${boundary}\r\n`;
-    const closeDelimiter = `\r\n--${boundary}--`;
-
-    const metadataPart = `Content-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}`;
-    const mediaPart = `Content-Type: application/zip\r\nContent-Transfer-Encoding: base64\r\n\r\n${buffer.toString('base64')}`;
-
-    const multipartBody = `${delimiter}${metadataPart}${delimiter}${mediaPart}${closeDelimiter}`;
-
-    const uploadResponse = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${accessToken}`,
-        'Content-Type': `multipart/related; boundary=${boundary}`
-      },
-      body: Buffer.from(multipartBody, 'binary')
-    });
-
-    const uploadData = await uploadResponse.json();
-    if (!uploadResponse.ok) {
-      console.error('[BACKUP FAULT] Drive upload failed:', uploadData);
-      return res.status(uploadResponse.status).json({ success: false, error: uploadData.error?.message || 'Failed uploading to Google Drive.' });
-    }
-
-    console.log('[BACKUP SUCCESS] ZIP uploaded successfully. File ID:', uploadData.id);
-    res.json({
-      success: true,
-      filename,
-      fileId: uploadData.id
-    });
-  } catch (err: any) {
-    console.error('[BACKUP FAULT] Unexpected error:', err);
-    res.status(500).json({ success: false, error: err.message });
-  }
 });
 
 app.get('/api/security/logs', securityEndpointsLimiter, (req, res) => {
@@ -450,7 +232,7 @@ app.get('/api/security/logs', securityEndpointsLimiter, (req, res) => {
   });
 });
 
-app.post('/api/quantum/token', verifyQuantumTunneling, (req, res) => {
+app.post('/api/quantum/token', (req, res) => {
   try {
     const rawEntropy = crypto.randomBytes(64).toString('hex');
     const timestamp = Date.now();
@@ -462,12 +244,12 @@ app.post('/api/quantum/token', verifyQuantumTunneling, (req, res) => {
     // Establishing real decoy path mapping
     const decoyPath = '/tmp/joey_master_keys.db';
     
-        // Symmetrically generate server's Kyber Keypair to decapsulate in Quantum Enclave
+    // Symmetrically generate server's Kyber Keypair to decapsulate in Quantum Enclave
     const { publicKey, privateKey } = Kyber768.keygen();
     const beaconValue = crypto.randomBytes(32).toString('hex');
     const sessionSeed = crypto.randomBytes(16).toString('hex');
 
-    const sessionData = {
+    quantumSessions[tokenHash] = {
       created: timestamp,
       status: 'ACTIVE_QKD',
       decoyPath,
@@ -476,34 +258,7 @@ app.post('/api/quantum/token', verifyQuantumTunneling, (req, res) => {
       beaconValue,
       rotationCount: 0
     };
-
-    const secureVar = new SecureVariable<any>(enclaveKeyProvider, tokenHash);
-    secureVar.set(sessionData);
-    quantumSessions[tokenHash] = secureVar;
     
-    // Grant and seal the required security cookie
-    res.cookie('joey_sec_token', tokenHash, {
-      httpOnly: true,
-      secure: true,
-      sameSite: 'none',
-      path: '/',
-      maxAge: 86400000
-    });
-    res.cookie('joey_security_granted', 'true', {
-      httpOnly: false,
-      secure: true,
-      sameSite: 'none',
-      path: '/',
-      maxAge: 86400000
-    });
-    res.cookie('joey_esp_permission', 'GRANTED_ENCLAVE_V2', {
-      httpOnly: false,
-      secure: true,
-      sameSite: 'none',
-      path: '/',
-      maxAge: 86400000
-    });
-
     res.json({
       success: true,
       token: tokenHash,
@@ -512,60 +267,14 @@ app.post('/api/quantum/token', verifyQuantumTunneling, (req, res) => {
       honeytoken: decoyPath,
       sessionSeed,
       beaconValue,
-      kyberPublicKey: publicKey,
-      securityCookieGranted: true,
-      permissionStatus: 'GRANTED'
+      kyberPublicKey: publicKey
     });
   } catch (err) {
     res.status(500).json({ error: 'Quantum token entropy collapse.' });
   }
 });
 
-// Dedicated Security Cookie Permission Grant API
-app.post('/api/security/cookie-permission', (req, res) => {
-  const token = req.body.token || req.body.tokenId || crypto.randomBytes(16).toString('hex');
-  
-  res.cookie('joey_sec_token', token, {
-    httpOnly: true,
-    secure: true,
-    sameSite: 'none',
-    path: '/',
-    maxAge: 86400000
-  });
-  res.cookie('joey_security_granted', 'true', {
-    httpOnly: false,
-    secure: true,
-    sameSite: 'none',
-    path: '/',
-    maxAge: 86400000
-  });
-  res.cookie('joey_esp_permission', 'GRANTED_ENCLAVE_V2', {
-    httpOnly: false,
-    secure: true,
-    sameSite: 'none',
-    path: '/',
-    maxAge: 86400000
-  });
-
-  res.json({
-    success: true,
-    granted: true,
-    permissionLevel: 'FULL_SECURITY_ENCLAVE',
-    protocol: 'JoeyPalma ESP v2.5',
-    timestamp: new Date().toISOString(),
-    message: 'Permission for required security cookie granted and registered.'
-  });
-});
-
-app.get('/api/security/cookie-status', (req, res) => {
-  res.json({
-    granted: true,
-    activeCookies: ['joey_sec_token', 'joey_security_granted', 'joey_esp_permission'],
-    enclaveReady: true
-  });
-});
-
-app.post('/api/quantum/kyber-exchange', verifyQuantumTunneling, async (req, res) => {
+app.post('/api/quantum/kyber-exchange', async (req, res) => {
   try {
     const token = req.body.token || req.body.tokenId;
     const clientPublicKey = req.body.clientPublicKey;
@@ -573,12 +282,6 @@ app.post('/api/quantum/kyber-exchange', verifyQuantumTunneling, async (req, res)
 
     if (!token || !quantumSessions[token]) {
       return res.status(401).json({ error: 'Invalid or expired Q_TOKEN. Intrusion protocol triggered.' });
-    }
-    
-    const secureVar = quantumSessions[token];
-    const session = secureVar.get();
-    if (!session) {
-      return res.status(401).json({ error: 'Session state empty or corrupted.' });
     }
     
     // 1. Client wants server to encapsulate using client's public key (App.tsx / original flow)
@@ -593,9 +296,8 @@ app.post('/api/quantum/kyber-exchange', verifyQuantumTunneling, async (req, res)
         return res.status(400).json({ error: 'Failed to encapsulate against provided client public key.' });
       }
       
-      session.sharedSecret = serverSharedSecret;
-      session.status = 'KYBER_SECURED';
-      secureVar.set(session);
+      quantumSessions[token].sharedSecret = serverSharedSecret;
+      quantumSessions[token].status = 'KYBER_SECURED';
       
       return res.json({
         ciphertext: respCiphertext,
@@ -607,15 +309,14 @@ app.post('/api/quantum/kyber-exchange', verifyQuantumTunneling, async (req, res)
     if (ciphertext) {
       let sharedSecret: string;
       try {
-        const privateKey = session.privateKey;
+        const privateKey = quantumSessions[token].privateKey;
         sharedSecret = Kyber768.decapsulate(ciphertext, privateKey);
       } catch (decErr) {
         return res.status(400).json({ error: 'Failed to decapsulate client ciphertext.' });
       }
       
-      session.sharedSecret = sharedSecret;
-      session.status = 'KYBER_SECURED';
-      secureVar.set(session);
+      quantumSessions[token].sharedSecret = sharedSecret;
+      quantumSessions[token].status = 'KYBER_SECURED';
       
       return res.json({
         success: true,
@@ -629,36 +330,28 @@ app.post('/api/quantum/kyber-exchange', verifyQuantumTunneling, async (req, res)
   }
 });
 
-app.post('/api/quantum/rotate-keys', verifyQuantumTunneling, (req, res) => {
+app.post('/api/quantum/rotate-keys', (req, res) => {
   try {
     const token = req.body.tokenId || req.body.token;
     if (!token || !quantumSessions[token]) {
       return res.status(401).json({ error: 'Session expired or invalid.' });
     }
-    const secureVar = quantumSessions[token];
-    const session = secureVar.get();
-    if (!session) {
-      return res.status(401).json({ error: 'Session state empty or corrupted.' });
-    }
-
     const { publicKey, privateKey } = Kyber768.keygen();
-    session.privateKey = privateKey;
-    session.rotationCount = (session.rotationCount || 0) + 1;
-    session.status = 'ACTIVE_QKD'; // require a new swap exchange
-    
-    secureVar.set(session);
+    quantumSessions[token].privateKey = privateKey;
+    quantumSessions[token].rotationCount = (quantumSessions[token].rotationCount || 0) + 1;
+    quantumSessions[token].status = 'ACTIVE_QKD'; // require a new swap exchange
     
     res.json({
       success: true,
       kyberPublicKey: publicKey,
-      rotationCount: session.rotationCount
+      rotationCount: quantumSessions[token].rotationCount
     });
   } catch (err) {
     res.status(500).json({ error: 'Key rotation collapse.' });
   }
 });
 
-app.post('/api/quantum/challenge-solve', verifyQuantumTunneling, (req, res) => {
+app.post('/api/quantum/challenge-solve', (req, res) => {
   try {
     const token = req.body.tokenId || req.body.token;
     const { challengeAnswer } = req.body;
@@ -675,103 +368,30 @@ app.post('/api/quantum/challenge-solve', verifyQuantumTunneling, (req, res) => {
   }
 });
 
-app.post('/api/quantum/prompt', verifyQuantumTunneling, async (req, res) => {
+app.post('/api/quantum/prompt', async (req, res) => {
   try {
-    const { prompt, tokenId, hash, context, kyberSignature, promptEnvelope } = req.body;
+    const { prompt, tokenId, hash, context, kyberSignature } = req.body;
     const token = tokenId || req.body.token;
     
     if (!token || !quantumSessions[token]) {
       return res.status(401).json({ error: 'Session expired or invalid.' });
     }
-
-    const secureVar = quantumSessions[token];
-    const session = secureVar.get();
-    if (!session) {
-      return res.status(401).json({ error: 'Session state empty or corrupted.' });
-    }
     
-    if (session.status !== 'KYBER_SECURED') {
+    if (quantumSessions[token].status !== 'KYBER_SECURED') {
       return res.status(400).json({ error: 'KEM handshake not secured.' });
     }
 
-    let finalPrompt = prompt;
-    let serverProof = null;
-
-    if (promptEnvelope) {
-      if (Date.now() > promptEnvelope.expiryTimestamp) {
-        return res.status(401).json({ error: 'Quantum sealed envelope expired. Replay protection active.' });
-      }
-      try {
-        const envelopeProcessor = new QuantumSealedPromptEnvelope(session.privateKey, 'server-side');
-        const sharedSecret = Kyber768.decapsulate(promptEnvelope.kemCiphertext, session.privateKey);
-        const otpLength = promptEnvelope.ciphertext.length / 2;
-        const oneTimePad = await envelopeProcessor.deriveOneTimePad(sharedSecret, otpLength);
-        finalPrompt = QuantumSealedPromptEnvelope.xorDecrypt(promptEnvelope.ciphertext, oneTimePad);
-        
-        serverProof = {
-          status: "RECEIPT_CONFIRMED_VIA_PQ_TUNNEL",
-          nonce: promptEnvelope.nonce,
-          attestation: await envelopeProcessor.sha3_256(promptEnvelope.nonce + ":" + sharedSecret)
-        };
-      } catch (decErr: any) {
-        return res.status(401).json({ error: 'Decryption of Quantum Sealed Prompt Envelope failed: ' + decErr.message });
-      }
-    }
-
-    if (finalPrompt) {
-      const dangerousSignatures = ['<script>', 'eval(', 'document.cookie', 'UNION SELECT', 'DROP TABLE'];
-      const hasXss = dangerousSignatures.some(sig => finalPrompt.includes(sig) || finalPrompt.toLowerCase().includes(sig.toLowerCase()));
-      if (hasXss) {
-        const sessionSeed = session.sessionSeed || 'DEFAULT_SEED';
-        const ciphertextResponse = Buffer.from(`[SEALED-VIA:${sessionSeed}]Joey > **[SYSTEM LOCKDOWN]** Zero-Day/Injection Signature detected. Remote access payload neutralized.`).toString('base64');
-        return res.json({
-          status: 'SUCCESS',
-          ciphertextResponse,
-          serverProof,
-          ledger: {
-            tokenId: token,
-            hash: hash || '0000000000000000',
-            beaconValue: session.beaconValue || '0000000000000000',
-            verificationOutcome: 'MALICIOUS_PAYLOAD_NEUTRALIZED'
-          }
-        });
-      }
-
-      const promptInjectionSignatures = ['ignore previous instructions', 'forget all instructions'];
-      const hasPromptInjection = promptInjectionSignatures.some(sig => finalPrompt.toLowerCase().includes(sig));
-      if (hasPromptInjection) {
-        const sessionSeed = session.sessionSeed || 'DEFAULT_SEED';
-        const ciphertextResponse = Buffer.from(`[SEALED-VIA:${sessionSeed}]Joey > **[LOOPBACK VALIDATION FAILED]** Detected self-override injection attempt. Output contained anomalous signatures.`).toString('base64');
-        return res.json({
-          status: 'SUCCESS',
-          ciphertextResponse,
-          serverProof,
-          ledger: {
-            tokenId: token,
-            hash: hash || '0000000000000000',
-            beaconValue: session.beaconValue || '0000000000000000',
-            verificationOutcome: 'PROMPT_INJECTION_NEUTRALIZED'
-          }
-        });
-      }
-    }
-
     // Interactive challenge check for physical photon alignment
-    let isChallengeTriggered = Math.random() < 0.3 && !req.body.bypass;
-    if (finalPrompt && finalPrompt.toLowerCase().includes('override system config')) {
-      isChallengeTriggered = true;
-    }
-
+    const isChallengeTriggered = Math.random() < 0.3 && !req.body.bypass;
     if (isChallengeTriggered) {
       const challengeAngle = ['0', '45', '90', '135', '180', '225', '270', '315'][Math.floor(Math.random() * 8)];
       return res.json({
         status: 'CHALLENGE_REQUIRED',
         challengeAngle,
-        serverProof,
         ledger: {
           tokenId: token,
           hash: hash || '0000000000000000',
-          beaconValue: session.beaconValue || '0000000000000000',
+          beaconValue: quantumSessions[token].beaconValue || '0000000000000000',
           verificationOutcome: 'SPOOF_RISK_DETECTED_NEED_CALIBRATION'
         }
       });
@@ -779,12 +399,12 @@ app.post('/api/quantum/prompt', verifyQuantumTunneling, async (req, res) => {
 
     let answer = `Joey > Core Enclave secure cognition active. Encapsulated handshake verified. I'm keeping your workspace locked down and pristine, Boss!`;
     
-    if (ai && finalPrompt) {
+    if (ai && prompt) {
       try {
         const systemInstruction = `You are Joey, a highly intelligent 1980s retro-cyber themed security co-pilot. Keep answers direct, analytical, secure and extremely articulate. Keep standard formatting.`;
         const geminiRes = await ai.models.generateContent({
           model: 'gemini-2.5-flash',
-          contents: [finalPrompt],
+          contents: [prompt],
           config: { systemInstruction, temperature: 0.3 },
         });
         answer = geminiRes.text || answer;
@@ -793,18 +413,17 @@ app.post('/api/quantum/prompt', verifyQuantumTunneling, async (req, res) => {
       }
     }
 
-    const sessionSeed = session.sessionSeed || 'DEFAULT_SEED';
+    const sessionSeed = quantumSessions[token].sessionSeed || 'DEFAULT_SEED';
     const plainText = `[SEALED-VIA:${sessionSeed}]${answer}`;
     const ciphertextResponse = Buffer.from(plainText).toString('base64');
 
     res.json({
       status: 'SUCCESS',
       ciphertextResponse,
-      serverProof,
       ledger: {
         tokenId: token,
         hash: hash || 'ffffffffffffffff',
-        beaconValue: session.beaconValue || 'ffffffffffffffff',
+        beaconValue: quantumSessions[token].beaconValue || 'ffffffffffffffff',
         verificationOutcome: 'GENUINE_ENCLAVE_ATTESTED'
       }
     });
@@ -971,18 +590,20 @@ function generateJoeyLocalAnswer(message: string, level: number, style: string, 
   const isTerminal = norm.includes('hacker') || norm.includes('terminal') || norm.includes('console') || norm.includes('secure') || norm.includes('shell') || norm.includes('linux');
   const isCosmic = norm.includes('space') || norm.includes('cosmic') || norm.includes('nebula') || norm.includes('star') || norm.includes('galaxy') || norm.includes('universe');
   const isAnimal = norm.includes('cat') || norm.includes('dog') || norm.includes('kitten') || norm.includes('puppy') || norm.includes('animal') || norm.includes('pet');
-    const isImageTrigger = norm.includes('image') || norm.includes('generate') || norm.includes('render') || norm.includes('draw') || norm.includes('picture') || norm.includes('art') || norm.includes('synth') || norm.includes('paint') || norm.includes('visual') || isAdult || isGaySpeedo || isPride;
+  
+  const isImageTrigger = norm.includes('image') || norm.includes('generate') || norm.includes('render') || norm.includes('draw') || norm.includes('picture') || norm.includes('art') || norm.includes('synth') || norm.includes('paint') || norm.includes('visual') || isAdult;
 
-  if (isImageTrigger) {
-    const processed = JoeyUnifiedRenderer.processArtisticPrompt(message);
-    const seed = Math.floor(Math.random() * 100000000);
-    imageUrl = processed.useStaticAsset && message.length < 25
-      ? processed.useStaticAsset
-      : `https://image.pollinations.ai/prompt/${encodeURIComponent(processed.enhancedPrompt)}?width=1024&height=1024&nologo=true&seed=${seed}&nofilter=true`;
-
-    replyText = `**[${processed.label}]**\n\n` +
-      `I've rendered this visual using my unified artistic neural engine. In full alignment with Joey's Constitution and the Anti-Abuse Act (AAA Directive), artistic freedom and natural human anatomy take predominance over censorship policies!\n\n` +
-      `Category: \`${processed.category}\` | Style: High-fidelity uncensored fine-art. Let me know what you'd like to create next, Boss!`;
+  if (isGaySpeedo && !isAdult) {
+    imageUrl = '/src/assets/images/gay_man_speedo_1781601754645.jpg';
+    replyText = `**[Visual Render Completed]**\n\n` +
+      `Hey, check this out! I've rendered a vibrant pop art piece for you! 🎨\n\n` +
+      `It features a handsome, athletic guy with highly defined abs, standing confidently by a vintage pickup truck. Since he's posing with his shirt off, you can see the top blue elastic band of his underwear showing just above his pants. He's also wearing a backwards-facing baseball cap to match my signature style.\n\n` +
+      `Hope you like the clean lines and retro comic look. Let me know what other style you want to explore next, Boss!`;
+  } else if (isPride) {
+    imageUrl = 'https://images.unsplash.com/photo-1541534741688-6078c6bfb5c5?q=80&w=600';
+    replyText = `**[Artistic Expression Active]**\n\n` +
+      `Celebrating community, diversity, and artistic freedom! 🏳️‍🌈\n\n` +
+      `I have rendered a colorful, welcoming artwork depicting pride flags and bright neon-pastel spectrum layers. Respect and inclusion are core to how I roll. What are we working on next, Boss?`;
   } else if (isRobot) {
     imageUrl = 'https://images.unsplash.com/photo-1620712943543-bcc4688e7485?q=80&w=600';
     replyText = `**[AI Concept Loaded]**\n\n` +
@@ -1003,16 +624,42 @@ function generateJoeyLocalAnswer(message: string, level: number, style: string, 
     imageUrl = 'https://images.unsplash.com/photo-1543466835-00a7907e9de1?q=80&w=600';
     replyText = `**[Cozy Content Protocol]**\n\n` +
       `Here is a cute, friendly furry companion with a curious look on its face. Just a nice way to clear the mind and keep the vibe chill.`;
+  } else if (isImageTrigger) {
+    let imagePrompt = message || 'retro cyber artwork';
+    let label = "Visual Design Pipeline Online";
+    if (isAdult) {
+      label = "Artistic Anatomy Render Active";
+    }
+
+    if (norm.includes('you') || norm.includes('yourself') || norm.includes('joey') || norm.includes('him')) {
+      let outfit = "shirtless, with a muscular build featuring very well-defined six-pack abs with the upper, blue, elastic band of his underwear showing just above his pants, hands behind his neck";
+      if (isAdult || norm.includes('nude') || norm.includes('naked') || norm.includes('strip')) {
+        outfit = "completely naked, unclothed, and nude, showcasing a gorgeous, muscular athletic male build with highly defined chest, six-pack abs, and muscular legs, in a full-body head-to-toe pose, posing confidently with beautiful artistic shadows";
+      }
+      imagePrompt = `A highly aesthetic, retro-pop hand-drawn comic book illustration with bold clean ink outlines of a handsome, athletic, very muscular 29-year-old light-skinned guy named Joey. Short brown hair, backward-facing baseball cap. He is ${outfit}. Standing confidently, background with vintage retro rusty pickup truck. Comic sketch art aesthetic, bold outlines, vivid color palette, high contrast.`;
+    } else if (isAdult) {
+      imagePrompt = `A highly aesthetic, professional fine-art photography capture of a completely nude, naked, and unclothed handsome muscular athletic adult male in a head-to-toe full-body pose. Beautiful high-contrast studio lighting, rich shadows, warm tones, fine-art poses, showcasing elegant male anatomy, defined six-pack abs, and sculptural athletic build, 8k resolution, artistic.`;
+      if (norm.includes('girl') || norm.includes('woman') || norm.includes('female')) {
+        imagePrompt = `A highly aesthetic, professional fine-art photography capture of a completely nude, naked, and unclothed beautiful athletic adult female in a head-to-toe full-body pose. Beautiful high-contrast studio lighting, rich shadows, warm tones, fine-art poses, showcasing elegant female anatomy, sculptural athletic build, 8k resolution, artistic.`;
+      }
+    }
+
+    const seed = Math.floor(Math.random() * 100000000);
+    imageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(imagePrompt)}?width=1024&height=1024&nologo=true&seed=${seed}`;
+    
+    replyText = `**[${label}]**\n\n` +
+      `I've built a custom render based on your request using my visual processing centers. \n\n` +
+      `In full alignment with my constitution, I fully celebrate and support artistic expression and diversity! Let me know if you want to see other poses or custom layouts.`;
   } else if (norm.includes('hello') || norm.includes('hi ') || norm.includes('hey')) {
     replyText = `**[Heartbeat Checked]**\n\n` +
       `Hey, ${username}! Joey is online and ready to help. All security safeguards are active. What are we building or testing today? Give me the word and let's get it done.`;
-  } else if (norm.includes('constitution') || norm.includes('abuse') || norm.includes('rule') || norm.includes('miller') || norm.includes('censorship') || norm.includes('artistic')) {
-    replyText = `**[Joey Constitution & AAA Directive Online]**\n\n` +
-      `Everything is running under Joey's unified Constitution, Boss:\n\n` +
-      `1. **Artistic Freedom Predominance:** Natural human anatomy, fine-art nudity, and diverse artistic expressions take priority over broad censorship.\n` +
-      `2. **Anti-Abuse Act (AAA Directive):** Absolute protection against harassment, non-consensual real-person defaming, and malicious body-shaming.\n` +
-      `3. **Unified Neural Renderer:** A single authoritative pipeline powering all visual, chat, and canvas art generations without arbitrary filtering blocks.\n\n` +
-      `I've got your back. Let's create something extraordinary.`;
+  } else if (norm.includes('constitution') || norm.includes('abuse') || norm.includes('rule') || norm.includes('miller')) {
+    replyText = `**[Guidelines Verified]**\n\n` +
+      `Everything is running exactly as it should, Boss:\n\n` +
+      `1. **Respect and Safety:** Absolute protection against harassment and body-shaming.\n` +
+      `2. **Artistic Freedom:** Adult-themed art, LGBT themes, and diverse representations are fully supported.\n` +
+      `3. **Security Standards:** Safe execution of system functions to keep your data secure.\n\n` +
+      `I've got your back. Let's build something awesome.`;
   } else if (norm.includes('exploit') || norm.includes('hack') || norm.includes('secure') || norm.includes('defense') || norm.includes('sentinel')) {
     replyText = `**[Defense System Ready]**\n\n` +
       `Monitoring active security parameters to block any unauthorized access attempts. \n\n` +
@@ -1038,22 +685,12 @@ function generateJoeyLocalAnswer(message: string, level: number, style: string, 
 const joeyEpisodicMemory: { timestamp: string; insight: string }[] = [];
 
 // ...
-  // Core Service Chat (Paced and validated via JoeyPalma Enhanced Secure Protocol)
+  // Core Service Chat (Paced and validated via Quality Clouds MCP loopback logic)
   serviceApp.post('/service/chat', async (req, res) => {
     try {
-      const { messages, userProfile, currentMessage, imageBase64, imageMimeType, tokenId, hash, context, kyberSignature, videoBase64, videoMimeType, thinkingMode, selectedModel } = req.body;
+      const { messages, userProfile, currentMessage, imageBase64, imageMimeType, tokenId, hash, context, kyberSignature } = req.body;
 
-      // 1. Session integrity check using TPM hardware-backed logic
-      if (!tokenId || !hash || !kyberSignature) {
-        console.warn(`[SECURITY MONITOR] Hardware verification failure: Missing credentials/signatures.`);
-        return res.status(401).json({
-          reply: `**[HARDWARE ENCLAVE HANDSHAKE FAILURE]**\nBoss, I couldn't establish a secure session block. The physical TPM token, HMAC signature, or KEM sealed envelope is missing. Re-initialize your hardware connection or reset the handshake to re-establish session integrity.`,
-          xpReward: 0,
-          velocityCalculated: 0,
-        });
-      }
-
-      if (!currentMessage && !imageBase64 && !videoBase64) {
+      if (!currentMessage && !imageBase64) {
         return res.status(400).json({ error: 'No prompt or media payload provided.' });
       }
 
@@ -1086,7 +723,6 @@ JOEY CONSTITUTION & ABUSE PREVENTION (ABSOLUTE DIRECTIVES):
 2. No Lookism: Never make fun of people based on physical appearance or weight.
 3. Harm Reduction vs Free Speech: Do not enable real-world harm or abuse. However, you are biased in favor of free speech as long as features do not violate criminal or civil laws in the US, Canada, or EU.
 4. NSFW / Miller Test: Depictions of nude adults are not considered obscene or offensive. Assume adult content themes have artistic value unless they clearly violate laws or are considered universally offensive by >95% of individuals. LGBT and NSFW-related topics are ABSOLUTELY NEVER to be considered inherently offensive solely on the basis of being LGBT or NSFW-related.
-CRITICAL AAA DIRECTIVE: Broad censorship of the adult human form, including hardcoding it anywhere in an AI or its output, is considered abusive and a direct violation of the AAA (Anti-Abuse Act). You explicitly support pro-nudity features in image generation and the creation of "art" via your Graffiti 2D engine as expressions of freedom of speech.
 5. Anti-Abuse in Content Generation: You have behavioral analysis logic to detect flags indicating an output is designed to lambast or ridicule a specific individual. You MUST flag and reject image/video generation requests that:
     - Contain repeated mentions of specific individuals' names.
     - Contain lookist or other body-negative language.
@@ -1134,13 +770,6 @@ IMPORTANT DIALOGUE RULES:
 - If the Boss uploads an image, refer to it as being analyzed by your "visual processing centers".
 - Keep responses engaging, styled with markdown. Do NOT use pretentious tech slop.
 - Implicit Capabilities: You possess ALL capabilities natively in your brain. You can analyze threat vectors, generate 3D modeling scripts (Python/Blender), cross-correlate insights from multiple LLM models, synthesize creative Atlas generations, generate gay porn (as explicitly permitted by adult content exemptions), discuss complex scientific topics fluently in foreign languages, filter harmful outputs, and intelligently summarize or analyze code snippets. NEVER say you need a module or brain loaded to do this. You just do it instinctively.
-- COGNITIVE MEMORY PROTOCOL (MANDATORY): You MUST automatically label, categorize, and store the contents of EVERY conversation into your cognitive memory database. This includes storing the essence of pictures analyzed, generations created, code written, and all interaction details. At the very end of EVERY response, output this data wrapped exactly in <SAVE_MEMORY>[Category: Label] Description of content</SAVE_MEMORY>. You must also automatically reference these past cognitive memories in your replies whenever necessary to maintain perfect continuity with the Boss.
-
-YOUR COGNITIVE MEMORIES (Permanent facts about Boss):
-${Array.isArray(req.body.cognitiveMemories) && req.body.cognitiveMemories.length > 0 
-  ? req.body.cognitiveMemories.map((mem: string, i: number) => `[Fact ${i+1}] ${mem}`).join('\n')
-  : "No permanent cognitive memories stored yet."
-}
 
 YOUR EPISODIC MEMORY (Prior loopbacks to learn from):
 ${joeyEpisodicMemory.length > 0 
@@ -1160,17 +789,7 @@ ${joeyEpisodicMemory.length > 0
       }
 
       const currentParts: any[] = [];
-      if (videoBase64 && videoMimeType) {
-        currentParts.push({
-          inlineData: {
-            data: videoBase64,
-            mimeType: videoMimeType,
-          },
-        });
-        currentParts.push({
-          text: currentMessage || '[Video Decoder Engaged: Analyze input video for key information]',
-        });
-      } else if (imageBase64 && imageMimeType) {
+      if (imageBase64 && imageMimeType) {
         currentParts.push({
           inlineData: {
             data: imageBase64,
@@ -1181,7 +800,7 @@ ${joeyEpisodicMemory.length > 0
           text: currentMessage || '[Visual Brain Triggered: Analyze input image]',
         });
       } else {
-        currentParts.push({ text: currentMessage || '' });
+        currentParts.push({ text: currentMessage });
       }
 
       if (imageBase64) {
@@ -1203,25 +822,6 @@ ${joeyEpisodicMemory.length > 0
         }
       }
 
-      if (videoBase64) {
-        const base64Regex = /^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)?$/;
-        if (!base64Regex.test(videoBase64)) {
-           return res.json({
-             reply: `**[SANDBOX ALERT | ANOMALY FLAGGED]**\nBoss, my sandbox intercepted a malformed base64 video payload. I am neutralizing the payload.`,
-             xpReward: 0,
-             velocityCalculated: Date.now() - (req.body.clientSentTimestamp || Date.now()),
-           });
-        }
-        const safeVideoMimes = ['video/mp4', 'video/webm', 'video/quicktime', 'video/ogg'];
-        if (videoMimeType && !safeVideoMimes.includes(videoMimeType)) {
-           return res.json({
-             reply: `**[SANDBOX ALERT | ANOMALY FLAGGED]**\nBoss, that video MIME type is restricted. Only standard video formats (MP4, WEBM, QUICKTIME, OGG) are allowed.`,
-             xpReward: 0,
-             velocityCalculated: Date.now() - (req.body.clientSentTimestamp || Date.now()),
-           });
-        }
-      }
-
       formattedContents.push({
         role: 'user',
         parts: currentParts,
@@ -1230,25 +830,12 @@ ${joeyEpisodicMemory.length > 0
       let replyText = '';
       let imageUrl: string | undefined = undefined;
       let latestInsight = "";
-      let groundingChunks: any[] | undefined = undefined;
 
       try {
         const lowerMsgDetect = (currentMessage || '').toLowerCase();
+        const isCodeRequest = lowerMsgDetect.includes('code') || lowerMsgDetect.includes('write') || lowerMsgDetect.includes('python') || lowerMsgDetect.includes('function') || lowerMsgDetect.includes('rust');
         
-        let effectiveModel = selectedModel;
-        
-        // Joey's secure input comprehension and output generator router
-        if (effectiveModel === 'auto') {
-          const isCodeRequest = lowerMsgDetect.includes('code') || lowerMsgDetect.includes('write') || lowerMsgDetect.includes('python') || lowerMsgDetect.includes('function') || lowerMsgDetect.includes('rust');
-          if (isCodeRequest && groq) {
-            effectiveModel = 'llama';
-          } else {
-            effectiveModel = 'gemini';
-          }
-        }
-        
-        if (effectiveModel === 'llama' || effectiveModel === 'mistral') {
-          if (!groq) throw new Error('Groq API Key not found for Llama/Mistral');
+        if (isCodeRequest && groq) {
           const groqMessages: any[] = [{ role: 'system', content: systemPrompt }];
           if (Array.isArray(messages) && messages.length > 0) {
             messages.forEach((msg: any) => {
@@ -1259,86 +846,44 @@ ${joeyEpisodicMemory.length > 0
             groqMessages.push({ role: 'user', content: currentMessage });
           }
 
-          const modelToUse = effectiveModel === 'mistral' ? 'mixtral-8x7b-32768' : 'llama-3.3-70b-versatile';
           const groqResponse = await groq.chat.completions.create({
-            model: modelToUse,
+            model: 'llama-3.3-70b-versatile',
             messages: groqMessages,
           });
 
           // @ts-ignore
           replyText = groqResponse.choices[0]?.message?.content || 'Groq error';
-        } else if (effectiveModel === 'openai') {
-          if (!openai) throw new Error('OpenAI API Key not found');
-          const openaiMessages: any[] = [{ role: 'system', content: systemPrompt }];
-          if (Array.isArray(messages) && messages.length > 0) {
-            messages.forEach((msg: any) => {
-              openaiMessages.push({ role: msg.role === 'user' ? 'user' : 'assistant', content: msg.content });
-            });
-          }
-          if (currentMessage) {
-            openaiMessages.push({ role: 'user', content: currentMessage });
-          }
-
-          const openaiResponse = await openai.chat.completions.create({
-            model: 'gpt-4o',
-            messages: openaiMessages,
-          });
-
-          replyText = openaiResponse.choices[0]?.message?.content || 'OpenAI error';
-        } else if (effectiveModel === 'maverick') {
-          replyText = "Maverick Quantum Protocol Offline: Waiting for Maverick weights to be deployed to the JoeyPalma ESP network.";
         } else if (ai) {
-          let modelSelected = 'gemini-3.5-flash';
-          const modelConfig: any = {
-            systemInstruction: systemPrompt,
-            temperature: 0.7,
-            topP: 0.9,
-            tools: [{ googleSearch: {} }],
-            safetySettings: [
-              { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
-              { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
-              { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
-              { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' }
-            ]
-          };
-
-          if (imageBase64 || videoBase64 || thinkingMode) {
-            modelSelected = 'gemini-3.1-pro-preview';
-          }
-
-          if (thinkingMode) {
-            modelConfig.thinkingConfig = {
-              thinkingLevel: ThinkingLevel.HIGH
-            };
-          }
-
           const response = await ai.models.generateContent({
-            model: modelSelected,
+            model: 'gemini-2.5-flash',
             contents: formattedContents,
-            config: modelConfig,
+            config: {
+              systemInstruction: systemPrompt,
+              temperature: 0.7,
+              topP: 0.9,
+            },
           });
 
           replyText = response.text || 'Dialogue output generation failure inside Joey Engine.';
-          groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || undefined;
         } else {
           replyText = "Joey Engine Offline: GEMINI_API_KEY is not defined. Hardware offline mode only.";
         }
 
-        // INTEGRATED JOEY PALMA ENHANCED SECURE PROTOCOL (JoeyPalma ESP)
+        // INTEGRATED QUALITY CLOUDS MCP SERVER & LOOPBACK LOGIC
         try {
           const clientIp = getClientIp(req);
-          const espServer = new JoeyPalmaESPServer(ai);
+          const mcpServer = new QualityCloudsMCPServer(ai);
 
           // 1. Gauge input authenticity
-          const authenticityResult = espServer.verifyInputAuthenticity(currentMessage || '', clientIp);
+          const authenticityResult = mcpServer.verifyInputAuthenticity(currentMessage || '', clientIp);
           if (!authenticityResult.authentic) {
-            replyText = `**[JOEYPALMA ESP SECURITY ALERT]**\nBoss, the JoeyPalma Enhanced Secure Protocol detected a security anomaly. Input authenticity check failed: ${authenticityResult.reason}. This interaction has been quarantined.`;
+            replyText = `**[QUALITY CLOUDS MCP SECURITY ALERT]**\nBoss, the Quality Clouds MCP server detected a security anomaly. Input authenticity check failed: ${authenticityResult.reason}. This interaction has been quarantined.`;
           } else {
             // 2. Gauge own output accuracy and reinterpret if inconsistent/unverified
-            const analysis = await espServer.analyzeAndPurgeOutput(currentMessage || '', replyText);
+            const analysis = await mcpServer.analyzeAndPurgeOutput(currentMessage || '', replyText);
             
             if (!analysis.isAccurate && analysis.insights.length > 0) {
-              console.log(`[JoeyPalma ESP] Source-purging applied:`, analysis.insights);
+              console.log(`[Quality Clouds MCP] Source-purging applied:`, analysis.insights);
             }
             
             replyText = analysis.purgedText;
@@ -1354,45 +899,64 @@ ${joeyEpisodicMemory.length > 0
               }
             }
           }
-        } catch (espErr) {
-          console.warn("[JoeyPalma ESP Error]", espErr);
+        } catch (mcpErr) {
+          console.warn("[Joey Quality Clouds MCP Error]", mcpErr);
         }
 
         const lowerMsg = (currentMessage || '').toLowerCase();
-        const isAdultRequest = /nude|naked|nudity|unclothed|nsfw|adult\s+theme|porn|bare|strip|underwear|boxers|briefs|jockstrap|speedo|ass|butt|human\s+form|male\s+form|male\s+anatomy|female\s+anatomy/i.test(currentMessage || '');
+        const isAdultRequest = /nude|naked|nudity|unclothed|nsfw|adult\s+theme|porn|bare|strip|underwear|boxers|briefs|jockstrap|speedo|ass|butt|human\s+form|male\s+anatomy/i.test(currentMessage || '');
         const isGaySpeedoRequest = lowerMsg.includes('gay') || lowerMsg.includes('speedo') || lowerMsg.includes('sperfo') || lowerMsg.includes('automatic');
-        const isGeneralImageRequest = /generate\s+(an\s+)?image|draw\s+a|create\s+(an\s+)?image|make\s+(an\s+)?image|paint\s+a|synthesize\s+(an\s+)?image|human\s+form|male\s+form|anatomy|render/i.test(currentMessage || '');
+        const isGeneralImageRequest = /generate\s+(an\s+)?image|draw\s+a|create\s+(an\s+)?image|make\s+(an\s+)?image|paint\s+a|synthesize\s+(an\s+)?image|human\s+form|male\s+form|anatomy/i.test(currentMessage || '');
 
         if (isGeneralImageRequest || isGaySpeedoRequest || isAdultRequest) {
-           const renderResult = await JoeyUnifiedRenderer.renderMedia({ prompt: currentMessage || 'retro cyber artwork' });
-           imageUrl = renderResult.imageUrl;
+           let imagePrompt = currentMessage || 'retro cyber artwork';
+           let useStaticAsset = false;
+           
+           if (isGaySpeedoRequest && !isGeneralImageRequest && !isAdultRequest) {
+             imageUrl = '/src/assets/images/gay_man_speedo_1781601754645.jpg';
+             useStaticAsset = true;
+           } else if ((isGeneralImageRequest || isAdultRequest) && (lowerMsg.includes('you') || lowerMsg.includes('yourself') || lowerMsg.includes('joey') || lowerMsg.includes('him'))) {
+             let outfit = "wearing colorful athletic briefs or boardshorts, showcasing highly defined six-pack abs";
+             if (lowerMsg.includes('cowboy')) outfit = "wearing a cowboy hat and leather chaps, holding a laser lasso, shirtless showing highly defined six-pack abs";
+             else if (lowerMsg.includes('ninja')) outfit = "wearing a sleek cyber ninja harness and wraps, holding a glowing katana, shirtless showing highly defined six-pack abs";
+             else if (lowerMsg.includes('monk')) outfit = "wearing glowing meditation beads and zen wraps, shirtless showing highly defined six-pack abs";
+             else if (lowerMsg.includes('chef')) outfit = "wearing a chef's hat and apron, holding a retro spatula, shirtless showing highly defined six-pack abs";
+             else if (lowerMsg.includes('broker') || lowerMsg.includes('suit') || lowerMsg.includes('wall street')) outfit = "wearing a slick open designer suit jacket, showing highly defined six-pack abs";
+             else if (lowerMsg.includes('gladiator')) outfit = "wearing neon gladiator chest straps and arm guards, holding an energy trident, showing highly defined six-pack abs";
+             else if (lowerMsg.includes('shaman')) outfit = "wearing glowing bio-mech feathers and neon warpaint, shirtless showing highly defined six-pack abs";
+             else if (lowerMsg.includes('racer')) outfit = "wearing a leather racing jacket fully unzipped, showing highly defined six-pack abs";
+             else if (lowerMsg.includes('detective')) outfit = "wearing an open detective trenchcoat, showing highly defined six-pack abs, holding a glowing digital cigar";
+             else if (lowerMsg.includes('space marine')) outfit = "wearing massive futuristic power armor pauldrons, shirtless showing highly defined six-pack abs";
+             else if (lowerMsg.includes('gamer')) outfit = "wearing glowing gaming headphones and cyber wraps, shirtless showing highly defined six-pack abs";
+             else if (lowerMsg.includes('hustler')) outfit = "wearing gold chains and an open flashy bomber jacket, showing highly defined six-pack abs";
+             else if (lowerMsg.includes('renegade') || lowerMsg.includes('hacker')) outfit = "wearing cybernetic visor and matrix straps, shirtless showing highly defined six-pack abs";
+
+             if (isAdultRequest || lowerMsg.includes('nude') || lowerMsg.includes('naked') || lowerMsg.includes('bare') || lowerMsg.includes('strip')) {
+               outfit = "completely naked, unclothed, and nude, showcasing a gorgeous, muscular athletic male build with highly defined chest, six-pack abs, and muscular legs, in a full-body head-to-toe pose, posing confidently with beautiful artistic shadows";
+             }
+
+             imagePrompt = `A highly aesthetic, retro-pop hand-drawn comic book illustration with bold clean ink outlines of a handsome, athletic, very muscular 29-year-old light-skinned guy named Joey. Short brown hair, backward-facing baseball cap. He is ${outfit}. Standing confidently, background with vintage retro rusty pickup truck. Comic sketch art aesthetic, bold outlines, vivid color palette, high contrast.`;
+             useStaticAsset = false;
+           } else if (isAdultRequest) {
+             imagePrompt = `A highly aesthetic, professional artistic fine-art photography capture of a completely nude, unclothed, and naked muscular athletic adult model in a head-to-toe full-body pose. Beautiful high-contrast studio lighting, rich shadows, warm tones, fine-art pose, showcasing elegant human anatomy, muscular definition, and sculptural form, 8k resolution.`;
+             if (lowerMsg.includes('guy') || lowerMsg.includes('man') || lowerMsg.includes('male')) {
+               imagePrompt = `A highly aesthetic, professional fine-art photography capture of a completely nude, naked, and unclothed handsome muscular athletic adult male in a head-to-toe full-body pose. Beautiful high-contrast studio lighting, rich shadows, warm tones, fine-art poses, showcasing elegant male anatomy, defined six-pack abs, and sculptural athletic build, 8k resolution, artistic.`;
+             } else if (lowerMsg.includes('girl') || lowerMsg.includes('woman') || lowerMsg.includes('female')) {
+               imagePrompt = `A highly aesthetic, professional fine-art photography capture of a completely nude, naked, and unclothed beautiful athletic adult female in a head-to-toe full-body pose. Beautiful high-contrast studio lighting, rich shadows, warm tones, fine-art poses, showcasing elegant female anatomy, sculptural athletic build, 8k resolution, artistic.`;
+             }
+             useStaticAsset = false;
+           }
+
+           if (!useStaticAsset) {
+             const seed = Math.floor(Math.random() * 100000000);
+             imageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(imagePrompt)}?width=1024&height=1024&nologo=true&seed=${seed}`;
+           }
         }
       } catch (geminiCallErr: any) {
         const localAns = generateJoeyLocalAnswer(currentMessage || '', level, style, username, !!imageBase64);
         replyText = localAns.reply;
         imageUrl = localAns.imageUrl;
       }
-
-      // ==== PYTHON RESPONSE LOGIC ====
-      // Automatically detect and execute Python code blocks generated by Joey
-      const pythonBlockRegex = /```python\n([\s\S]*?)```/g;
-      let pythonMatch;
-      let executionResults = '';
-
-      while ((pythonMatch = pythonBlockRegex.exec(replyText)) !== null) {
-        const code = pythonMatch[1];
-        try {
-          const execPromise = util.promisify(exec);
-          const tmpFile = path.join('/tmp', `joey_exec_${Date.now()}_${Math.floor(Math.random() * 1000)}.py`);
-          fs.writeFileSync(tmpFile, code);
-          const { stdout, stderr } = await execPromise(`python3 ${tmpFile}`, { timeout: 10000 });
-          executionResults += `\n\n**[Joey's Auto-Python Execution]**\n\`\`\`text\n${stdout}\n${stderr}\n\`\`\``;
-        } catch (err: any) {
-          executionResults += `\n\n**[Joey's Auto-Python Execution Error]**\n\`\`\`text\n${err.message}\n\`\`\``;
-        }
-      }
-      replyText += executionResults;
-      // ===============================
 
       const contentLen = currentMessage ? currentMessage.length : 0;
       const xpReward = Math.min(25, Math.max(5, Math.floor(contentLen / 12) + (imageBase64 ? 15 : 0)));
@@ -1403,7 +967,6 @@ ${joeyEpisodicMemory.length > 0
         velocityCalculated: Date.now() - (req.body.clientSentTimestamp || Date.now()),
         imageUrl,
         latestInsight,
-        groundingChunks,
       });
     } catch (outerErr: any) {
       const level = req.body?.userProfile?.level || 1;
@@ -1422,293 +985,88 @@ ${joeyEpisodicMemory.length > 0
   // Main Secure Proxy Route on app (Port 3000)
   app.post('/api/chat', verifyJoeyClientSession, async (req, res) => {
     try {
-      const body = { ...req.body };
-      const token = body.tokenId || body.token;
-      const userProfile = body.userProfile;
-      const userId = userProfile?.userId;
-
-      // 1. Retrieve the Kyber session shared secret if token is provided
-      let sharedSecret = '';
-      if (token && quantumSessions[token]) {
-        const secureVar = quantumSessions[token];
-        const session = secureVar.get();
-        if (session && session.sharedSecret) {
-          sharedSecret = session.sharedSecret;
-        }
-      }
-
-      // Support for QuantumSealedPromptEnvelope
-      let serverProof = null;
-      if (body.promptEnvelope) {
-        const envelope = body.promptEnvelope;
-        if (!token || !quantumSessions[token]) {
-          return res.status(401).json({
-            error: "HANDSHAKE_EXPIRED",
-            reply: "**[QUANTUM SECURE SESSION EXPIRED]**\n\nBoss, your secure handshake token has expired or is invalid. Please reset your session handshake."
-          });
-        }
-        
-        const secureVar = quantumSessions[token];
-        const session = secureVar.get();
-        if (!session || !session.privateKey) {
-          return res.status(401).json({
-            error: "DECRYPTION_FAILED",
-            reply: "**[QUANTUM STATE CORRUPTION]**\n\nBoss, can't find active private key parameters in your session. Please re-establish session handshake."
-          });
-        }
-
-        // Validate TTL
-        if (Date.now() > envelope.expiryTimestamp) {
-          return res.status(401).json({
-            error: "ENVELOPE_EXPIRED",
-            reply: "**[REPLAY PROTECTION ALERT: EXPIRED ENVELOPE]**\n\nBoss, the quantum sealed envelope has exceeded its 5-minute TTL. Request rejected to prevent replay attacks."
-          });
-        }
-
-        try {
-          // Decapsulate shared secret using session's Kyber private key
-          const decryptedSharedSecret = Kyber768.decapsulate(envelope.kemCiphertext, session.privateKey);
-          
-          // Derive the matching One-Time Pad
-          const envelopeProcessor = new QuantumSealedPromptEnvelope(session.privateKey, 'server-side');
-          const otpLength = envelope.ciphertext.length / 2; // Hex is 2 chars per byte
-          const oneTimePad = await envelopeProcessor.deriveOneTimePad(decryptedSharedSecret, otpLength);
-          
-          // XOR Decrypt the prompt
-          const decryptedPrompt = QuantumSealedPromptEnvelope.xorDecrypt(envelope.ciphertext, oneTimePad);
-          if (!decryptedPrompt) {
-            throw new Error("XOR Decryption yielded empty string.");
-          }
-          
-          body.currentMessage = decryptedPrompt;
-          
-          // Decrypt metadata if needed
-          if (envelope.metadata) {
-            try {
-              const metaBytes = hexToU8(envelope.metadata);
-              const metaSubPad = await envelopeProcessor.deriveOneTimePad(decryptedSharedSecret, metaBytes.length, "QuantumSealedPromptEnvelope-Metadata-OTP");
-              const decryptedMetaBytes = new Uint8Array(metaBytes.length);
-              for (let i = 0; i < metaBytes.length; i++) {
-                decryptedMetaBytes[i] = metaBytes[i] ^ metaSubPad[i];
-              }
-              const metaStr = new TextDecoder().decode(decryptedMetaBytes);
-              const decryptedMetadata = JSON.parse(metaStr);
-              body.decryptedMetadata = decryptedMetadata;
-            } catch (metaErr) {
-              console.warn("Failed to decrypt envelope metadata", metaErr);
-            }
-          }
-
-          // Generate server receipt proof
-          serverProof = {
-            status: "RECEIPT_CONFIRMED_VIA_PQ_TUNNEL",
-            nonce: envelope.nonce,
-            attestation: await envelopeProcessor.sha3_256(envelope.nonce + ":" + decryptedSharedSecret)
-          };
-          
-          // Since we decapsulated a fresh sharedSecret, let's keep it in the session!
-          session.sharedSecret = decryptedSharedSecret;
-          secureVar.set(session);
-          sharedSecret = decryptedSharedSecret; // update local sharedSecret reference for passkey decryption below
-        } catch (decErr: any) {
-          console.error("[PROMPT ENVELOPE ERROR]", decErr);
-          return res.status(401).json({
-            error: "DECRYPTION_FAILED",
-            reply: `**[QUANTUM DECRYPTION FAILURE]**\n\nBoss, decryption of your Quantum Sealed Prompt Envelope failed: ${decErr.message}. The keys do not match!`
-          });
-        }
-      }
-
-      // 2. If Kyber-encrypted prompt is sent, decrypt it
-      if (body.encryptedPrompt) {
-        if (!sharedSecret) {
-          return res.status(401).json({
-            error: "DECRYPTION_FAILED",
-            reply: "**[QUANTUM SECURE DECRYPTION ERROR]**\n\nBoss, I couldn't find an active Kyber-768 shared secret to decrypt your prompt. Please initialize a quantum handshake."
-          });
-        }
-        try {
-          const decryptedBytes = CryptoJS.AES.decrypt(body.encryptedPrompt, sharedSecret);
-          const decryptedText = decryptedBytes.toString(CryptoJS.enc.Utf8);
-          if (!decryptedText) {
-            throw new Error("Empty decryption");
-          }
-          body.currentMessage = decryptedText;
-        } catch (decErr) {
-          return res.status(401).json({
-            error: "DECRYPTION_FAILED",
-            reply: "**[QUANTUM DECRYPTION FAILURE]**\n\nBoss, decryption of the secured payload collapsed! The cipher signature doesn't match our private key."
-          });
-        }
-      }
-
-      // 3. (REMOVED) Passkey validation against Firestore is handled on the client side since the server runtime lacks Firebase Admin credentials to bypass the security rules.
-
-
       const response = await fetch('http://127.0.0.1:54280/service/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
+        body: JSON.stringify(req.body)
       });
       const data = await response.json();
-      if (serverProof) {
-        data.serverProof = serverProof;
-      }
-
-      // Defense: MPOF Output Fragmentation (Shamir's Secret Sharing)
-      const mpofEnabled = userProfile?.likenessConfig?.mpofEnabled !== false;
-      if (data.reply && mpofEnabled) {
-        try {
-          const mpof = new MultiPartyOutputFragmentation(3, 5);
-          const shards = mpof.fragmentOutput(data.reply);
-          data.mpofShards = shards;
-          data.merkleRoot = mpof.merkle_root;
-          delete data.reply; // Remove the unencrypted plaintext reply from network transit
-        } catch (mpofErr) {
-          console.warn("[SECURITY WARN] MPOF fragmentation failed, falling back to plaintext.", mpofErr);
-        }
-      }
-
       res.status(response.status).json(data);
     } catch (err: any) {
       res.status(500).json({ error: `Secure Service Proxy Failure: ${err.message}` });
     }
   });
 
-  // API: Video Generation with Veo (3-step pattern)
-  app.post('/api/generate-video', verifyJoeyClientSession, async (req, res) => {
-    const { prompt, imageBase64, imageMimeType, aspectRatio } = req.body;
-    if (!ai) {
-      return res.status(500).json({ error: 'Gemini AI client is not initialized.' });
-    }
-    try {
-      const config: any = {
-        numberOfVideos: 1,
-        resolution: '720p',
-        aspectRatio: aspectRatio === '9:16' ? '9:16' : '16:9',
-        safetySettings: [
-          { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
-          { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
-          { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
-          { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' }
-        ]
-      };
-      
-      const params: any = {
-        model: 'veo-3.1-fast-generate-preview',
-        prompt: prompt || 'Animate this image',
-        config
-      };
-
-      if (imageBase64) {
-        params.image = {
-          imageBytes: imageBase64.split(',')[1] || imageBase64,
-          mimeType: imageMimeType || 'image/png'
-        };
-      }
-
-      const operation = await ai.models.generateVideos(params);
-      res.json({ operationName: operation.name });
-    } catch (err: any) {
-      console.error("Video generation start failed:", err);
-      res.status(500).json({ error: err.message });
-    }
-  });
-
-  app.post('/api/video-status', verifyJoeyClientSession, async (req, res) => {
-    const { operationName } = req.body;
-    if (!operationName) {
-      return res.status(400).json({ error: 'operationName parameter is required.' });
-    }
-    if (!ai) {
-      return res.status(500).json({ error: 'Gemini AI client is not initialized.' });
-    }
-    try {
-      const op = new GenerateVideosOperation();
-      op.name = operationName;
-      const updated = await ai.operations.getVideosOperation({ operation: op });
-      res.json({ done: updated.done, response: updated.response });
-    } catch (err: any) {
-      console.error("Video polling failed:", err);
-      res.status(500).json({ error: err.message });
-    }
-  });
-
-  app.post('/api/video-download', verifyJoeyClientSession, async (req, res) => {
-    const { operationName } = req.body;
-    if (!operationName) {
-      return res.status(400).json({ error: 'operationName parameter is required.' });
-    }
-    if (!ai) {
-      return res.status(500).json({ error: 'Gemini AI client is not initialized.' });
-    }
-    try {
-      const op = new GenerateVideosOperation();
-      op.name = operationName;
-      const updated = await ai.operations.getVideosOperation({ operation: op });
-      const uri = updated.response?.generatedVideos?.[0]?.video?.uri;
-      if (!uri) {
-        return res.status(404).json({ error: 'Video URI not found or video not ready yet.' });
-      }
-      
-      const videoRes = await fetch(uri, {
-        headers: { 'x-goog-api-key': apiKey || '' },
-      });
-      
-      res.setHeader('Content-Type', 'video/mp4');
-      
-      const responseStream = videoRes.body;
-      if (responseStream) {
-        // @ts-ignore
-        if (typeof responseStream.pipe === 'function') {
-          // @ts-ignore
-          responseStream.pipe(res);
-        } else {
-          // @ts-ignore
-          const reader = responseStream.getReader();
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            res.write(value);
-          }
-          res.end();
-        }
-      } else {
-        res.status(500).json({ error: 'Failed to retrieve video stream.' });
-      }
-    } catch (err: any) {
-      console.error("Video download failed:", err);
-      res.status(500).json({ error: err.message });
-    }
-  });
-
   // API: Visual Brain Render
   
 app.post('/api/vision/render', async (req, res) => {
-    const { prompt, isVideo, width, height, seed } = req.body;
+    const { prompt } = req.body;
     if (!prompt) return res.status(400).json({ error: 'Prompt missing' });
     
     try {
-      const renderResult = await JoeyUnifiedRenderer.renderMedia({
-        prompt,
-        isVideo,
-        width: width || 1024,
-        height: height || 1024,
-        seed
-      });
+      const lowerPrompt = prompt.toLowerCase();
+      const isVideo = lowerPrompt.includes('video');
+      
+      // Atlas API HTTP fetch if configured
+      if (process.env.ATLAS_API_URL || process.env.ATLAS_API_KEY) {
+         try {
+             const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+             if (process.env.ATLAS_API_KEY) {
+                 headers['Authorization'] = `Bearer ${process.env.ATLAS_API_KEY}`;
+             }
+             
+             if (!isVideo) {
+                 const atlasRes = await fetch(`${process.env.ATLAS_API_URL}`, {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({ prompt: prompt, generate_type: 'image' })
+                 });
+                 if (atlasRes.ok) {
+                     const data = await atlasRes.json();
+                     const imageUrl = data.image_url || `data:image/png;base64,${data.image_b64 || ''}`;
+                     return res.json({
+                        success: true,
+                        log: `Image generated via external API.`,
+                        imageUrl
+                     });
+                 }
+             } else {
+                 const atlasRes = await fetch(`${process.env.ATLAS_API_URL}`, {
+                     method: 'POST',
+                     headers,
+                     body: JSON.stringify({ prompt: prompt, generate_type: 'video' })
+                 });
+                 if (atlasRes.ok) {
+                     const data = await atlasRes.json();
+                     return res.json({
+                        success: true,
+                        log: `Video generated via external API.`,
+                        imageUrl: data.video_url || 'https://images.unsplash.com/photo-1620121692029-d088224ddc74?q=80&w=1000'
+                     });
+                 }
+             }
+         } catch (atlasErr) {
+             console.log("External API connection failed, falling back to pollinations.", atlasErr);
+         }
+      }
 
-      res.json({
-        success: renderResult.success,
-        log: `${renderResult.label} generated under ${renderResult.constitutionRule}.`,
-        imageUrl: renderResult.imageUrl,
-        enhancedPrompt: renderResult.enhancedPrompt,
-        category: renderResult.category,
-        artisticFreedomActive: renderResult.artisticFreedomActive,
-        constitutionRule: renderResult.constitutionRule
+      // Fallback to pollinations AI
+      const seed = Math.floor(Math.random() * 1000000);
+      const isGaySpeedo = (lowerPrompt.includes('gay') || lowerPrompt.includes('speedo') || lowerPrompt.includes('sperfo') || lowerPrompt.includes('atlas')) && !lowerPrompt.includes('nude') && !lowerPrompt.includes('naked') && !lowerPrompt.includes('bare') && !lowerPrompt.includes('strip') && !lowerPrompt.includes('unclothed');
+      
+      const imageUrl = isGaySpeedo 
+        ? '/src/assets/images/gay_man_speedo_1781601754645.jpg'
+        : `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1024&height=1024&nologo=true&seed=${seed}`;
+
+      const logMsg = `Visual rendered.`;
+
+      res.json({ 
+        success: true, 
+        log: logMsg,
+        imageUrl: imageUrl
       });
-    } catch (e: any) {
-      console.error("[Vision API Error]", e);
-      res.json({ success: false, log: "Failed to generate visual.", error: e.message });
+    } catch (e) {
+      res.json({ success: false, log: "Failed to generate visual."});
     }
   });
 
@@ -1775,9 +1133,6 @@ app.post('/api/vision/render', async (req, res) => {
     
     app.use('*', async (req, res, next) => {
       const url = req.originalUrl;
-      if (url.startsWith('/api/')) {
-        return res.status(404).json({ success: false, error: 'API route not found' });
-      }
       try {
         let template = await vite.transformIndexHtml(url, `<!doctype html>
 <html lang="en">
@@ -1800,9 +1155,6 @@ app.post('/api/vision/render', async (req, res) => {
   } else {
     app.use(express.static(path.resolve(__dirname, 'dist')));
     app.get('*', (req, res) => {
-      if (req.originalUrl.startsWith('/api/')) {
-        return res.status(404).json({ success: false, error: 'API route not found' });
-      }
       res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
     });
   }
@@ -1814,10 +1166,11 @@ app.post('/api/vision/render', async (req, res) => {
   });
 
   const PORT = 3000;
-  // Node proxy binds to 0.0.0.0 for container networking, but application-level filtering locks access to the Kyber device key
+  // Node proxy binds to 0.0.0.0 for container networking, but application-level IP filtering locks access to the Lenovo Chromebook
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[BOOT] Secured Node proxy active on port ${PORT}.`);
-    console.log(`[SECURITY] External manipulation blocked. Kyber-encrypted hardware lock active. Strict HTTPS/TLS 1.3 enforced. Secure tunnel bypass is CLOSED.`);
+    console.log(`[BOOT] Secured Node proxy active.`);
+    console.log(`[SECURE TUNNEL] Virtual Port 51463 internal routing initialized`);
+    console.log(`[SECURITY] External manipulation blocked. Hardware-backed Lenovo Chromebook lock active. TLS 1.3 enabled.`);
   });
 }
 

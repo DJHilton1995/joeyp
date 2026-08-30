@@ -1,78 +1,71 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { 
-  getFirestore, 
-  doc, 
-  getDoc, 
-  setDoc, 
-  updateDoc, 
-  onSnapshot, 
-  arrayUnion, 
-  collection, 
-  addDoc, 
-  query, 
-  where, 
-  getDocs, 
-  deleteDoc, 
-  orderBy, 
-  limit, 
-  serverTimestamp 
-} from 'firebase/firestore';
+import { initializeApp } from 'firebase/app';
+import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import firebaseConfig from '../firebase-applet-config.json';
 
-// Handle both Node.js (server) and Vite (client) environments
-const getEnvVar = (key: string) => {
-  if (typeof process !== 'undefined' && process.env && process.env[key]) {
-    return process.env[key];
-  }
-  // @ts-ignore
-  if (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env[key]) {
-    // @ts-ignore
-    return import.meta.env[key];
-  }
-  return '';
-};
-
-const firebaseConfig = {
-  apiKey: getEnvVar('VITE_FIREBASE_API_KEY') || 'dummy-api-key',
-  authDomain: getEnvVar('VITE_FIREBASE_AUTH_DOMAIN') || 'dummy-auth-domain',
-  projectId: getEnvVar('VITE_FIREBASE_PROJECT_ID') || 'dummy-project-id',
-  storageBucket: getEnvVar('VITE_FIREBASE_STORAGE_BUCKET') || 'dummy-storage-bucket',
-  messagingSenderId: getEnvVar('VITE_FIREBASE_MESSAGING_SENDER_ID') || 'dummy-sender-id',
-  appId: getEnvVar('VITE_FIREBASE_APP_ID') || 'dummy-app-id'
-};
-
-const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
-export const auth = getAuth(app);
-export const db = getFirestore(app);
+// Initialize core Firebase Client SDK
+const app = initializeApp(firebaseConfig);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const auth = getAuth();
 export const googleProvider = new GoogleAuthProvider();
 
+// Standard diagnostic validation to test Firestore connection
+async function validateConnection() {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    console.log('[FIREBASE] Firestore database handshake verified.');
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.warn('[FIREBASE] Handshake warning: Client seems offline. Config check recommended.');
+    }
+  }
+}
+validateConnection();
+
+// Error definition structures conforming to strict skill guidelines
 export enum OperationType {
-  READ = 'READ',
-  WRITE = 'WRITE',
-  UPDATE = 'UPDATE',
-  DELETE = 'DELETE',
-  GET = 'GET'
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
 }
 
-export const handleFirestoreError = (error: any, operation: OperationType, context: string) => {
-  console.error(`[Firestore ${operation}] Error in ${context}:`, error);
-  throw error;
-};
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
 
-export {
-  doc,
-  getDoc,
-  setDoc,
-  updateDoc,
-  onSnapshot,
-  arrayUnion,
-  collection,
-  addDoc,
-  query,
-  where,
-  getDocs,
-  deleteDoc,
-  orderBy,
-  limit,
-  serverTimestamp
-};
+export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid || null,
+      email: auth.currentUser?.email || null,
+      emailVerified: auth.currentUser?.emailVerified || null,
+      isAnonymous: auth.currentUser?.isAnonymous || null,
+      tenantId: auth.currentUser?.tenantId || null,
+      providerInfo: auth.currentUser?.providerData?.map(provider => ({
+        providerId: provider.providerId,
+        email: provider.email,
+      })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('[FIRESTORE FAULT]', JSON.stringify(errInfo, null, 2));
+  throw new Error(JSON.stringify(errInfo));
+}

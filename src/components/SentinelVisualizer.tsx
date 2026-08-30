@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { db, auth, handleFirestoreError, OperationType, collection, query, orderBy, limit, addDoc, serverTimestamp, onSnapshot } from '../firebase';
+import { db, auth } from '../firebase';
+import { collection, query, orderBy, limit, addDoc, serverTimestamp, onSnapshot } from 'firebase/firestore';
 import { Shield, ShieldAlert, Cpu } from 'lucide-react';
 
 interface SecurityLog {
@@ -67,7 +68,6 @@ export default function SentinelVisualizer({ logs: passedLogs, latestInsight }: 
       limit(15)
     );
     
-    const path = `memories/${auth.currentUser.uid}/insights`;
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const fetchedMemories: MemoryInsight[] = [];
       snapshot.forEach((doc) => {
@@ -75,7 +75,7 @@ export default function SentinelVisualizer({ logs: passedLogs, latestInsight }: 
       });
       setMemories(fetchedMemories);
     }, (error) => {
-      handleFirestoreError(error, OperationType.GET, path);
+      console.warn("Failed to fetch episodic memories", error);
     });
 
     return () => unsubscribe();
@@ -84,14 +84,13 @@ export default function SentinelVisualizer({ logs: passedLogs, latestInsight }: 
   useEffect(() => {
     async function persistInsight() {
       if (!latestInsight || !auth.currentUser) return;
-      const path = `memories/${auth.currentUser.uid}/insights`;
       try {
         await addDoc(collection(db, 'memories', auth.currentUser.uid, 'insights'), {
           insight: latestInsight,
           timestamp: serverTimestamp()
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, path);
+        console.warn("Could not persist memory:", err);
       }
     }
     persistInsight();

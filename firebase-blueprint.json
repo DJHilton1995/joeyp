@@ -13,8 +13,6 @@
         "velocity": { "type": "number" },
         "dialogueStyle": { "type": "string" },
         "unlockedCapabilities": { "type": "array" },
-        "passkey": { "type": "string" },
-        "passkeyEnabled": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -48,33 +46,6 @@
         "timestamp": { "type": "string", "format": "date-time" }
       },
       "required": ["logId", "userId", "type", "severity", "timestamp"]
-    },
-    "VaultEntry": {
-      "title": "VaultEntry",
-      "description": "Cryptographically secure client-side encrypted vault payload.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string" },
-        "name": { "type": "string" },
-        "size": { "type": "string" },
-        "date": { "type": "string" },
-        "encryptedPayload": { "type": "string" },
-        "iv": { "type": "string" },
-        "salt": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "name", "encryptedPayload", "iv", "salt"]
-    },
-    "MemoryInsight": {
-      "title": "MemoryInsight",
-      "description": "Episodic memory insights generated during interactions.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string" },
-        "insight": { "type": "string" },
-        "timestamp": { "type": "string", "format": "date-time" }
-      },
-      "required": ["insight"]
     }
   },
   "firestore": {
@@ -89,14 +60,6 @@
     "users/{userId}/securityLogs/{logId}": {
       "schema": "SecurityLog",
       "description": "Fortress status and safety indicators."
-    },
-    "users/{userId}/vault_entries/{entryId}": {
-      "schema": "VaultEntry",
-      "description": "Client-side encrypted zero-knowledge items."
-    },
-    "memories/{userId}/insights/{insightId}": {
-      "schema": "MemoryInsight",
-      "description": "Episodic memory insights stored by the client."
     }
   }
 }
